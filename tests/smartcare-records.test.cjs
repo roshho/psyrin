@@ -1,10 +1,7 @@
 const assert = require("node:assert/strict");
-const { webcrypto } = require("node:crypto");
-const { readFileSync } = require("node:fs");
-const { resolve } = require("node:path");
-const test = require("node:test");
-const vm = require("node:vm");
-const { JSDOM } = require("jsdom");
+const { test } = require("node:test");
+const { openTab, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
+  require("./helpers/smartcare-browser.cjs");
 
 const standardRows = [
   { icd10: "F33.1", type: "Primary", severity: "Medium" },
@@ -17,53 +14,6 @@ const storedStandardRows = [
   { icd10: "Z59.00", type: "Provisional", severity: "" },
 ];
 const chartDiagnosis = { icd10: "F43.23", type: "Primary", severity: "" };
-const location = new URL("https://smartcare.example/AppleseedSmartcareTrain/BasePages/Application.aspx");
-const scripts = ["readback", "preflight", "file"].map(name => {
-  const filename = resolve(__dirname, `../dist/smartcare-${name}.js`);
-  return new vm.Script(readFileSync(filename, "utf8"), { filename });
-});
-
-function escapeHtml(value) {
-  return String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
-function hiddenInput(id, value) {
-  return `<input type="hidden" id="${id}" value="${escapeHtml(value)}">`;
-}
-
-function metadata(data) {
-  return hiddenInput("ctl00_HiddenFieldPageResponse",
-    `##STARTPAGERESPONSEVALUE##${JSON.stringify(data)}##ENDPAGERESPONSEVALUE##`);
-}
-
-function documentGrid(documents) {
-  const rows = documents.map(({ documentId, status, version, name = "Diagnosis Document" }) => {
-    const screen = name === "Diagnosis Document" ? 978 : 100;
-    return `<tr><td></td><td><span class="GridLinks" title="${name}"
-      onclick="OpenDocument(0, ${screen}, ${documentId}, 0)">${name}</span></td>
-      <td></td><td>${status}</td><td>${version}</td></tr>`;
-  });
-  return `<table id="GridViewDocumentListRadGrid">${rows.join("")}</table>`;
-}
-
-function pendingEntry({ id, clientId, documentId, screen = "978", html }) {
-  return html ?? `<a href="#" onclick="OpenUnsavedChangesDocument(0,${screen},unescape('Training%20draft'),0,
-    unescape('Training%20Client'),${clientId},${clientId},${documentId},unescape('Diagnosis%20Document'),0,${id},0)">
-    Training draft</a>`.replaceAll("\n", " ");
-}
-
-function editor(document, clientId) {
-  const rows = document.diagnoses.map(({ icd10, type, severity }, index) =>
-    `<tr id="ctl00_DiagnosisDocumentTabPage_GridViewInsert_DXDataRow${index}">
-      <td></td><td></td><td></td><td>${index + 1}</td><td>${icd10}</td><td></td>
-      <td></td><td></td><td></td><td>${type}</td><td>${severity}</td></tr>`);
-  return hiddenInput("ctl00_Hidden_ClientId", clientId) + metadata({
-    ObjectDocumentInformation: { DocumentId: document.documentId, CurrentVersionStatusName: document.status },
-  }) + `<script>var doc = "${String.raw`\u003cDocumentId\u003e`}${document.documentId}${String.raw`\u003c/DocumentId\u003e`}";</script>
-    <table>${rows.join("")}</table>`;
-}
-
 function simulateSmartCare(t, {
   clientId,
   saved = [],
@@ -75,25 +25,20 @@ function simulateSmartCare(t, {
   pendingAfterAutosave = [],
   changeResponse = (_request, html) => html,
 }) {
-  const browser = new JSDOM(hiddenInput("ctl00_hiddenFieldHistoryXML", "<History/>") +
-    hiddenInput("BrowserWindowTimeStamp", "training-tab"), { url: location.href }).window;
-  t.after(() => browser.close());
   const state = structuredClone({ saved, pending, chartDiagnoses });
   const reads = [];
   const writes = [];
   let gridRows = [];
-  const context = vm.createContext({
-    location, URL, URLSearchParams, AbortSignal, Blob, TextEncoder, crypto: webcrypto,
-    document: browser.document, DOMParser: browser.DOMParser, XMLSerializer: browser.XMLSerializer,
+  const context = openTab(t, {
     ClientID: clientId, CurrentClientName: "Training Client", CurrentHistoryId: 2, globalBannerTabIndex: 0,
-    ApplicationLoggedInUserID: 1, localStorage: browser.localStorage,
+    ApplicationLoggedInUserID: 1,
     navigator: { locks: { request: async (name, { ifAvailable }, file) => {
       assert.equal(name, `smartcare-filing:${clientId}`);
       assert.equal(ifAvailable, true);
       return file({ name });
     } } },
     fetch: async (url, request) => {
-      assert.equal(url.origin, location.origin);
+      assert.equal(url.origin, context.location.origin);
       assert.equal(request.method, "POST");
       assert.equal(request.credentials, "same-origin");
       assert.equal(request.headers["X-Requested-With"], "XMLHttpRequest");
@@ -202,20 +147,12 @@ function simulateSmartCare(t, {
       }
 
       if (path === "Detail.aspx" && action === "InsertCustomGrid") {
-        const input = new browser.DOMParser().parseFromString(request.body.get("xmlstring"), "text/xml");
-        const field = name => input.querySelector(`DocumentDiagnosisCodes > ${name}`).textContent;
-        assert.equal(field("DocumentVersionId"), "-1");
-        assert.equal(field("PushToClientClinicalProblem"), "N");
-        if (field("ICD10Code") === "F33.1") {
-          assert.equal(field("ICD10CodeId"), "69991");
-          assert.equal(field("SNOMEDCODE"), "16264901000119109");
+        const { icd10, icd10Id, snomedCode, type, severity, order } = parseDiagnosisRow(context, request.body);
+        if (icd10 === "F33.1") {
+          assert.equal(icd10Id, "69991");
+          assert.equal(snomedCode, "16264901000119109");
         }
-        const types = { 140: "Primary", 142: "Additional", 141: "Provisional" };
-        const severities = { 151: "Medium", "": "" };
-        const row = {
-          icd10: field("ICD10Code"), type: types[field("DiagnosisType")],
-          severity: severities[field("Severity")], order: Number(field("DiagnosisOrder")),
-        };
+        const row = { icd10, type, severity, order };
         gridRows.push(row);
         return response(metadata({ ErrorInfo: "" }) + `<div>${row.icd10}</div>`);
       }
@@ -232,7 +169,6 @@ function simulateSmartCare(t, {
       assert.fail(`Unexpected write to ${path} (${action ?? fn})`);
     },
   });
-  for (const script of scripts) script.runInContext(context);
   return {
     file(diagnoses = standardRows) {
       return context.smartCareFile(new Blob([JSON.stringify({ clientId, diagnoses })]));
@@ -241,7 +177,10 @@ function simulateSmartCare(t, {
     reads,
     writes,
     records: () => structuredClone(state),
-    journal: () => Object.entries(browser.localStorage),
+    journal: () => Object.entries(context.localStorage),
+    addSavedDocument(document) {
+      state.saved.push(structuredClone(document));
+    },
     editSavedDocument(documentId, changes) {
       const document = state.saved.find(item => item.documentId === documentId);
       assert.ok(document);
@@ -310,6 +249,22 @@ test("B preserves a differing draft on a later all-date page outside the default
   assert.deepEqual(structuredClone(result.documentIds), ["301"]);
   assert.match(result.reason, /differs from the requested diagnoses/);
   assert.ok(chart.reads.some(read => read.kind === "editor" && read.documentId === "301"));
+  assert.deepEqual(chart.writes, []);
+  assert.deepEqual(chart.records(), starting);
+});
+
+test("B preserves a later-page draft identified by its screen 978 handler when the title is missing", async t => {
+  const chart = simulateSmartCare(t, {
+    clientId: "14838", saved: [...earlierDocuments, laterDraft],
+    changeResponse: (read, html) => read.kind === "all-date list" && read.page === 1
+      ? html.replace(' title="Diagnosis Document"', "").replace(">Diagnosis Document</span>", "></span>") : html,
+  });
+  const starting = chart.records();
+
+  const result = await chart.file();
+
+  assert.equal(result.status, "draft_conflict");
+  assert.deepEqual(structuredClone(result.documentIds), ["301"]);
   assert.deepEqual(chart.writes, []);
   assert.deepEqual(chart.records(), starting);
 });
@@ -445,6 +400,25 @@ test("C reports review when an unsigned validation response is followed by an in
 const scratchClientId = "14815";
 const scratchDocumentId = "91007";
 
+test("an identical rerun preserves both drafts when another Diagnosis Document is In Progress", async t => {
+  const chart = simulateSmartCare(t, { clientId: "14824" });
+  const filed = await chart.file();
+  assert.equal(filed.status, "filed");
+
+  chart.addSavedDocument(laterDraft);
+  const records = chart.records();
+  const journal = chart.journal();
+  const writes = chart.writes.length;
+
+  const repeated = await chart.file();
+
+  assert.equal(repeated.status, "recovery_required");
+  assert.match(repeated.reason, /In Progress.*346620.*301/);
+  assert.deepEqual(chart.records(), records);
+  assert.deepEqual(chart.journal(), journal);
+  assert.equal(chart.writes.length, writes);
+});
+
 test("changed input preserves a verified filing when in-place correction and restoration lack proof", async t => {
   const clientId = scratchClientId;
   const documentId = scratchDocumentId;
@@ -536,6 +510,11 @@ const catalogRejections = [
     catalogOverrides: {
       "F99.99": [mapping("F99.99", 50101, "1001", 101), mapping("F99.99", 50102, "1002", 102)],
     },
+  },
+  {
+    name: "identifies the client and code for an incomplete verified catalog mapping",
+    status: "preflight_failed", icd10: "F33.1",
+    catalogOverrides: { "F33.1": [{ ...catalog["F33.1"][1], Billable: undefined }] },
   },
 ];
 

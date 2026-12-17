@@ -1,5 +1,6 @@
 type SmartCarePreflightResult =
-  | { status: "input_cancelled" | "invalid_input" | "preflight_failed"; reason: string }
+  | { status: "input_cancelled" | "invalid_input"; reason: string }
+  | { status: "preflight_failed"; clientId?: string; icd10?: string; reason: string }
   | { status: "session_unavailable" | "wrong_client"; clientId: string; reason: string }
   | { status: "draft_conflict"; clientId: string; documentIds: string[]; reason: string }
   | { status: "catalog_no_match" | "catalog_ambiguous"; clientId: string; icd10: string; reason: string }
@@ -35,10 +36,11 @@ declare var smartCareInspectDrafts: (
   input: SmartCareFilingInput, documents: SmartCareDocument[],
 ) => Promise<SmartCareDraftInspection>;
 
+var smartCareDiagnosisTypes = new Map([["Primary", 140], ["Additional", 142], ["Provisional", 141]]);
+var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], ["Low", 150], ["Medium", 151], ["High", 152]]);
+
 (() => {
   const catalogPath = "/AppleseedSmartcareTrain/ICD10Diagnosis/GenericHandlers/ICDTenDiagnosisDocumentHandler.ashx";
-  const diagnosisTypes = new Set(["Primary", "Additional", "Provisional"]);
-  const diagnosisSeverities = new Set(["", "Low", "Medium", "High"]);
   // These pairs occur in scratch document 346567, which SmartCare validated while In Progress.
   const scratchMappings = new Map<string, readonly [number, string]>([
     ["F33.1", [69991, "16264901000119109"]],
@@ -68,13 +70,15 @@ declare var smartCareInspectDrafts: (
         return { status: "preflight_failed", reason: "Load smartcare-readback.js before smartcare-preflight.js." };
       }
 
+      const context = smartCareContext();
       const list = await globalThis.smartCareReadback({ clientId, allDates: true });
       if (list.status !== "listed") return reportReadbackFailure(list, clientId);
 
-      const catalog = await checkCatalog(input);
+      const catalog = await checkCatalog(input, context);
       if (!(catalog instanceof Map)) return catalog;
       return { status: "prepared", ...input, documents: list.documents, mappings: catalog };
-    } catch {
+    } catch (error) {
+      if (error instanceof SmartCareContextError) return { status: error.status, clientId, reason: error.message };
       return { status: "preflight_failed", reason: "An unexpected error prevented SmartCare preflight from completing." };
     }
   };
@@ -142,11 +146,11 @@ declare var smartCareInspectDrafts: (
       if (!/^[A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?$/.test(icd10)) {
         throw new InvalidFilingInput(`Diagnosis ${index + 1} has an invalid ICD-10 code format.`);
       }
-      if (!diagnosisTypes.has(type)) {
+      if (!smartCareDiagnosisTypes.has(type)) {
         throw new InvalidFilingInput(`Diagnosis ${index + 1} needs a SmartCare diagnosis type.`);
       }
       const severity = typeof row.severity === "string" ? row.severity.trim() : row.severity;
-      if (severity !== undefined && (typeof severity !== "string" || !diagnosisSeverities.has(severity))) {
+      if (severity !== undefined && (typeof severity !== "string" || !smartCareDiagnosisSeverities.has(severity))) {
         throw new InvalidFilingInput(`Diagnosis ${index + 1} needs a SmartCare severity when one is supplied.`);
       }
       return { icd10, type, severity };
@@ -158,23 +162,13 @@ declare var smartCareInspectDrafts: (
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
 
-  async function checkCatalog({ clientId, diagnoses }: SmartCareFilingInput): Promise<SmartCarePreflightResult | Map<string, SmartCareCatalogMapping>> {
+  async function checkCatalog(
+    { clientId, diagnoses }: SmartCareFilingInput,
+    context: ReturnType<typeof smartCareContext>,
+  ): Promise<SmartCarePreflightResult | Map<string, SmartCareCatalogMapping>> {
     const mappings = new Map<string, SmartCareCatalogMapping>();
-    const historyId = globalThis.CurrentHistoryId;
-    const timestamp = document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value;
     const url = new URL(catalogPath, location.origin);
 
-    function changedContext(): SmartCarePreflightResult | undefined {
-      if (!timestamp || document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value !== timestamp) {
-        return { status: "session_unavailable", clientId, reason: "The SmartCare browser session changed during catalog lookup." };
-      }
-      if (String(globalThis.ClientID) !== clientId || globalThis.CurrentHistoryId !== historyId) {
-        return { status: "wrong_client", clientId, reason: "The open SmartCare chart changed during catalog lookup." };
-      }
-    }
-
-    const initialContextFailure = changedContext();
-    if (initialContextFailure) return initialContextFailure;
     for (const icd10 of new Set(diagnoses.map(row => row.icd10))) {
       const requestParametersValues = [
         "CustomAction=TypeSearchICDKeyword",
@@ -184,30 +178,17 @@ declare var smartCareInspectDrafts: (
         "SearchType=ICDCode",
         `SearchKeyWord=${icd10}`,
       ].join("^");
-      const response = await fetch(url, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "X-Requested-With": "XMLHttpRequest" },
-        body: new URLSearchParams({ requestParametersValues }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const contextFailure = changedContext();
-      if (contextFailure) return contextFailure;
-      if (response.status === 401 || response.status === 403 || response.redirected) {
-        return { status: "session_unavailable", clientId, reason: "SmartCare rejected or redirected the catalog request." };
+      let json: unknown;
+      try {
+        const responseText = await smartCarePost(url, { requestParametersValues },
+          () => assertSmartCareContext(context, clientId, "catalog lookup"));
+        json = JSON.parse(responseText);
+      } catch (error) {
+        if (error instanceof SmartCareContextError) throw error;
+        return { status: "preflight_failed", clientId, icd10, reason: "The SmartCare catalog lookup could not be read." };
       }
-      if (!response.ok) return { status: "preflight_failed", reason: `SmartCare returned HTTP ${response.status} for the catalog.` };
-
-      const responseText = await response.text();
-      const parseContextFailure = changedContext();
-      if (parseContextFailure) return parseContextFailure;
-      const signIn = /Enter Username/i.test(responseText) && /Enter Password/i.test(responseText);
-      if (signIn || /there may be another session that is active/i.test(responseText)) {
-        return { status: "session_unavailable", clientId, reason: "SmartCare returned a sign-in or active-session warning." };
-      }
-      const json: unknown = JSON.parse(responseText);
       if (!Array.isArray(json) || json.some(row => !isJsonObject(row) || typeof row.ICD10Code !== "string")) {
-        return { status: "preflight_failed", reason: "SmartCare returned an unrecognized catalog response." };
+        return { status: "preflight_failed", clientId, icd10, reason: "SmartCare returned an unrecognized catalog response." };
       }
       const matches = json.filter(row => row.ICD10Code === icd10 || row.ICD10Code === `${icd10}*`);
       if (matches.length === 0) {
@@ -226,7 +207,7 @@ declare var smartCareInspectDrafts: (
       if (typeof mapping.SNOMEDCTCode !== "string" || !Number.isSafeInteger(mapping.SNOMEDCTCodeId) ||
           typeof mapping.SNOMEDCTDescription !== "string" || typeof mapping.DSMDescription !== "string" ||
           !["Y", "N"].includes(mapping.Billable)) {
-        return { status: "preflight_failed", reason: "The selected SmartCare catalog entry is incomplete." };
+        return { status: "preflight_failed", clientId, icd10, reason: "The selected SmartCare catalog entry is incomplete." };
       }
       mappings.set(icd10, mapping);
     }

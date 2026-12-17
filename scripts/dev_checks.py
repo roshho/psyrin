@@ -187,17 +187,23 @@ class Project:
             "test-integration": ("run", "--locked", "pytest", "-m", "integration"),
             "dependencies": ("audit", "--locked"),
         }
-        frontend = {
+        npm_tasks = {
             "setup": ("ci", "--no-audit"),
             "build": ("run", "build"),
+            "typecheck": ("run", "typecheck"),
+            "test": ("run", "test"),
+        }
+        frontend = {
+            **npm_tasks,
             "format": ("run", "format"),
             "format-check": ("run", "format:check"),
             "lint": ("run", "lint"),
-            "typecheck": ("run", "typecheck"),
-            "test": ("run", "test"),
             "dependencies": ("audit",),
         }
         ran = False
+        if sides is None and target in npm_tasks:
+            run("npm", *npm_tasks[target])
+            ran = True
         if self.backend and (sides is None or "backend" in sides):
             run("uv", *backend[target], cwd=ROOT / "backend")
             ran = True

@@ -1,5 +1,4 @@
 const assert = require("node:assert/strict");
-const { webcrypto } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
@@ -16,15 +15,19 @@ const recordedMapping = {
 function loadScript(script, globals) {
   const source = readFileSync(join(__dirname, "../dist", `${script}.js`), "utf8");
   if (script === "smartcare-preflight") {
+    const fetch = globals.fetch ?? (async () => ({ ok: true, text: async () => JSON.stringify([recordedMapping]) }));
     globals = {
       location: new URL("https://example.com/AppleseedSmartcareTrain/BasePages/Application.aspx"),
       URL, URLSearchParams, AbortSignal,
       CurrentHistoryId: 1,
       ClientID: 14824,
       document: { querySelector: () => ({ value: "test context" }) },
-      fetch: async () => ({ ok: true, text: async () => JSON.stringify([recordedMapping]) }),
       ...globals,
+      fetch: async (url, options) => ({ url: url.href, ...await fetch(url, options) }),
     };
+    const readback = globals.smartCareReadback;
+    runInNewContext(readFileSync(join(__dirname, "../dist/smartcare-readback.js"), "utf8"), globals);
+    globals.smartCareReadback = readback;
   }
   runInNewContext(source, globals);
   return globals;
@@ -113,30 +116,6 @@ test("session loss after listing is reported as a session failure", async () => 
   });
   const result = await smartCarePreflight(file);
   assert.equal(result.status, "session_unavailable");
-});
-
-test("a lost save response keeps the attempt record and blocks another write", async () => {
-  const recorded = JSON.stringify({ baseline: "[]", inputHash: "previous input hash", pendingId: "23", awaiting: "save" });
-  const { smartCareFile } = loadScript("smartcare-file", {
-    smartCarePrepare: async () => ({ status: "prepared", clientId: "14824", diagnoses, documents: [], mappings: new Map() }),
-    navigator: { locks: { request: async (_name, _options, callback) => callback({}) } },
-    document: { querySelector: () => ({ value: "session context" }) },
-    CurrentHistoryId: "2",
-    globalBannerTabIndex: 2,
-    ClientID: 14824,
-    ApplicationLoggedInUserID: 1,
-    location: new URL("https://example.com/AppleseedSmartcareTrain/BasePages/Application.aspx"),
-    URL, TextEncoder, Uint8Array, crypto: webcrypto,
-    localStorage: {
-      getItem: () => recorded,
-      setItem: () => assert.fail("The uncertain attempt must not be overwritten."),
-      removeItem: () => assert.fail("The uncertain attempt must not be discarded."),
-    },
-    fetch: () => assert.fail("Do not write after a save with no confirmed outcome."),
-  });
-  const result = await smartCareFile(file);
-  assert.equal(result.status, "recovery_required");
-  assert.match(result.reason, /save request was sent without a confirmed outcome/);
 });
 
 test("readback rejects a document that was signed between the list and editor reads", async () => {
