@@ -156,9 +156,9 @@ function editorMarkup(saved) {
     String.raw`<script>var currentDocument = "\u003cDocumentId\u003e${saved.documentId}\u003c/DocumentId\u003e";</script>`;
 }
 
-function simulateSmartCare({ beforeRequest = () => {}, afterRequest = () => {} } = {}) {
+function simulateSmartCare({ documents = [], pendingDraftId, beforeRequest = () => {}, afterRequest = () => {} } = {}) {
   const timeline = [];
-  const saved = [];
+  const saved = structuredClone(documents);
   const storage = new Map();
   const heldLocks = new Set();
   const browser = createContext({
@@ -224,7 +224,7 @@ function simulateSmartCare({ beforeRequest = () => {}, afterRequest = () => {} }
     },
   });
   let grid;
-  let pending;
+  let pending = pendingDraftId ? { documentId: pendingDraftId, rows: [] } : undefined;
 
   function handleRequest(path, action, parameters, form, event) {
     if (path === "List.aspx") {
@@ -247,7 +247,7 @@ function simulateSmartCare({ beforeRequest = () => {}, afterRequest = () => {} }
       }]);
     }
     if (path === "AjaxUnSavedChanges.aspx" && action === "GetUnsavedChangesList") {
-      const handler = `OpenUnsavedChangesDocument(0, 978, unescape('Diagnosis'), 0, unescape(''), ${clientId}, ${clientId}, 0, unescape(''), 0, ${pendingId}, 0)`;
+      const handler = `OpenUnsavedChangesDocument(0, 978, unescape('Diagnosis'), 0, unescape(''), ${clientId}, ${clientId}, ${pending?.documentId ?? "0"}, unescape(''), 0, ${pendingId}, 0)`;
       return JSON.stringify(pending
         ? { UnsavedChangeId: Number(pendingId), UnsavedChangeHTML: `<a onclick="${handler}">Diagnosis Document</a>` }
         : { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
@@ -275,14 +275,14 @@ function simulateSmartCare({ beforeRequest = () => {}, afterRequest = () => {} }
     if (path === "AjaxUnSavedChanges.aspx" && action === "Autosave") {
       assert.equal(form.get("UnsavedChangeId"), "0");
       assert.ok(grid.length);
-      pending = [...grid];
+      pending = { documentId: "0", rows: [...grid] };
       return JSON.stringify({ UnsavedChangeId: Number(pendingId), Error: "", DSXmlMergeError: "" });
     }
     if (path === "Documents.aspx" && action === "update") {
       assert.match(parameters, new RegExp(`^UnsavedChangeId=${pendingId}\\^documentId=0\\^`));
       assert.match(parameters, /\^checkForWarnings=1\^ActionSignOrComplete=true$/);
       assert.ok(pending);
-      const ordered = pending.sort((a, b) => a.order - b.order);
+      const ordered = pending.rows.sort((a, b) => a.order - b.order);
       const valid = ordered.every((row, index) => row.order === index + 1 && row.type && row.severity !== undefined);
       const rows = ordered.map(({ icd10, type, severity }) => ({ icd10, type, severity }));
       const id = String(Number(documentId) + saved.length);
@@ -317,8 +317,8 @@ function simulateSmartCare({ beforeRequest = () => {}, afterRequest = () => {} }
     timeline,
     writes: () => timeline.filter(event => event.write).map(event => event.action),
     list: async () => structuredClone(await browser.smartCareReadback({ clientId, allDates: true })),
-    read: async () => structuredClone(await browser.smartCareReadback({
-      clientId, documentId, allDates: true, diagnoses,
+    read: async (id = documentId) => structuredClone(await browser.smartCareReadback({
+      clientId, documentId: id, allDates: true, diagnoses,
     })),
     pending: async () => {
       const url = new URL("../AjaxUnSavedChanges.aspx?FunctionName=GetUnsavedChangesList", browser.location);
@@ -357,6 +357,73 @@ test("client A gets one validated unsigned Diagnosis Document and an identical r
   assert.deepEqual(await smartCare.list(), firstList);
   assert.deepEqual(await smartCare.read(), expectedRead);
   assert.deepEqual(await smartCare.pending(), { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
+});
+
+test("an existing exact draft without attributable validation blocks filing and stays intact", async () => {
+  const smartCare = simulateSmartCare({ documents: [{ ...storedDocument, rows: expectedRows }] });
+
+  const result = await smartCare.browser.smartCareFile(diagnosisFile);
+  assert.equal(result.status, "filing_blocked");
+  assert.equal(result.clientId, clientId);
+  assert.equal(result.matchingDocumentId, documentId);
+  assert.ok(smartCare.timeline.some(event => event.action === "GetUnsavedChangesList"));
+  assert.match(result.reason, /unsigned validation evidence/i);
+  assert.deepEqual(smartCare.writes(), []);
+  assert.deepEqual((await smartCare.list()).documents, [storedDocument]);
+  assert.deepEqual(await smartCare.read(), {
+    status: "verified", clientId, document: storedDocument, diagnoses: expectedRows,
+  });
+  assert.deepEqual(await smartCare.pending(), { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
+});
+
+test("filing reports and preserves pending work on an existing exact draft", async () => {
+  const smartCare = simulateSmartCare({
+    documents: [{ ...storedDocument, rows: expectedRows }], pendingDraftId: documentId,
+  });
+  const startingPending = await smartCare.pending();
+  assert.equal(startingPending.UnsavedChangeId, Number(pendingId));
+
+  const result = await smartCare.browser.smartCareFile(diagnosisFile);
+  assert.equal(result.status, "filing_blocked");
+  assert.equal(result.clientId, clientId);
+  assert.equal(result.matchingDocumentId, documentId);
+  assert.match(result.reason, /pending work/i);
+  assert.deepEqual(await smartCare.pending(), startingPending);
+  assert.deepEqual((await smartCare.list()).documents, [storedDocument]);
+  assert.deepEqual((await smartCare.read()).diagnoses, expectedRows);
+  assert.deepEqual(smartCare.writes(), []);
+});
+
+test("an existing draft with the requested rows in a different order conflicts and stays intact", async () => {
+  const differentRows = [expectedRows[0], expectedRows[2], expectedRows[1]];
+  const smartCare = simulateSmartCare({ documents: [{ ...storedDocument, rows: differentRows }] });
+
+  const result = await smartCare.browser.smartCareFile(diagnosisFile);
+  assert.equal(result.status, "draft_conflict");
+  assert.equal(result.clientId, clientId);
+  assert.deepEqual(structuredClone(result.documentIds), [documentId]);
+  assert.deepEqual((await smartCare.list()).documents, [storedDocument]);
+  assert.deepEqual((await smartCare.read()).diagnoses, differentRows);
+  assert.deepEqual(await smartCare.pending(), { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
+  assert.deepEqual(smartCare.writes(), []);
+});
+
+test("multiple In Progress drafts conflict even when one matches and both stay intact", async () => {
+  const otherDraft = { ...storedDocument, documentId: "91002" };
+  const otherRows = [expectedRows[0]];
+  const smartCare = simulateSmartCare({ documents: [
+    { ...storedDocument, rows: expectedRows }, { ...otherDraft, rows: otherRows },
+  ] });
+
+  const result = await smartCare.browser.smartCareFile(diagnosisFile);
+  assert.equal(result.status, "draft_conflict");
+  assert.equal(result.clientId, clientId);
+  assert.deepEqual(structuredClone(result.documentIds), [documentId, otherDraft.documentId]);
+  assert.deepEqual((await smartCare.list()).documents, [storedDocument, otherDraft]);
+  assert.deepEqual((await smartCare.read()).diagnoses, expectedRows);
+  assert.deepEqual((await smartCare.read(otherDraft.documentId)).diagnoses, otherRows);
+  assert.deepEqual(await smartCare.pending(), { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
+  assert.deepEqual(smartCare.writes(), []);
 });
 
 test("malformed JSON and an empty diagnosis list are rejected without a SmartCare request", async () => {

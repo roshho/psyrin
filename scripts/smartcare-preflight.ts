@@ -10,6 +10,10 @@ type SmartCareFilingInput = {
   diagnoses: SmartCareDiagnosisInput[];
 };
 
+type SmartCareDraftInspection = SmartCarePreflightResult
+  | { status: "no_draft" }
+  | { status: "matching_draft"; documentId: string };
+
 type SmartCareCatalogMapping = {
   ICD10CodeId: number;
   SNOMEDCTCode: string;
@@ -27,6 +31,9 @@ type SmartCarePreparedInput = SmartCareFilingInput & {
 
 declare var smartCarePreflight: (file?: Blob) => Promise<SmartCarePreflightResult>;
 declare var smartCarePrepare: (file?: Blob) => Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
+declare var smartCareInspectDrafts: (
+  input: SmartCareFilingInput, documents: SmartCareDocument[],
+) => Promise<SmartCareDraftInspection>;
 
 (() => {
   const catalogPath = "/AppleseedSmartcareTrain/ICD10Diagnosis/GenericHandlers/ICDTenDiagnosisDocumentHandler.ashx";
@@ -75,30 +82,17 @@ declare var smartCarePrepare: (file?: Blob) => Promise<SmartCarePreflightResult 
   globalThis.smartCarePreflight = async function smartCarePreflight(file) {
     const prepared = await smartCarePrepare(file);
     if (prepared.status !== "prepared") return prepared;
-    const { clientId, diagnoses } = prepared;
+    const { clientId, documents } = prepared;
     try {
-      const candidates = prepared.documents.filter(document => document.status === "In Progress");
-      const draft = candidates[0];
-      if (!draft) {
+      const draft = await smartCareInspectDrafts(prepared, documents);
+      if (draft.status === "no_draft") {
         return {
           status: "filing_blocked",
           clientId,
           reason: "No In Progress draft was found. Filing also requires a pending-edits check and a verified write path.",
         };
       }
-      const documentIds = candidates.map(document => document.documentId);
-      if (candidates.length > 1) {
-        return { status: "draft_conflict", clientId, documentIds, reason: "Multiple In Progress drafts were returned." };
-      }
-
-      const readback = await globalThis.smartCareReadback({ clientId, documentId: draft.documentId, diagnoses, allDates: true });
-      if (readback.status === "mismatch") {
-        return { status: "draft_conflict", clientId, documentIds, reason: "The saved draft differs from the requested diagnoses." };
-      }
-      if (readback.status !== "verified") return reportReadbackFailure(readback, clientId);
-      if (readback.document.version !== draft.version) {
-        return { status: "draft_conflict", clientId, documentIds, reason: "The draft version changed during preflight." };
-      }
+      if (draft.status !== "matching_draft") return draft;
       return {
         status: "filing_blocked",
         clientId,
@@ -108,6 +102,26 @@ declare var smartCarePrepare: (file?: Blob) => Promise<SmartCarePreflightResult 
     } catch {
       return { status: "preflight_failed", reason: "An unexpected error prevented SmartCare preflight from completing." };
     }
+  };
+
+  globalThis.smartCareInspectDrafts = async function smartCareInspectDrafts({ clientId, diagnoses }, documents) {
+    const candidates = documents.filter(document => document.status === "In Progress");
+    const draft = candidates[0];
+    if (!draft) return { status: "no_draft" };
+    const documentIds = candidates.map(document => document.documentId);
+    if (candidates.length > 1) {
+      return { status: "draft_conflict", clientId, documentIds, reason: "Multiple In Progress drafts were returned." };
+    }
+
+    const readback = await smartCareReadback({ clientId, documentId: draft.documentId, diagnoses, allDates: true });
+    if (readback.status === "mismatch") {
+      return { status: "draft_conflict", clientId, documentIds, reason: "The saved draft differs from the requested diagnoses." };
+    }
+    if (readback.status !== "verified") return reportReadbackFailure(readback, clientId);
+    if (readback.document.version !== draft.version) {
+      return { status: "draft_conflict", clientId, documentIds, reason: "The draft version changed during the readback checks." };
+    }
+    return { status: "matching_draft", documentId: draft.documentId };
   };
 
   class InvalidFilingInput extends Error {}

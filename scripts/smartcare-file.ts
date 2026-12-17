@@ -181,9 +181,17 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     }
 
     const existing = await listDocuments();
-    const drafts = existing.filter(row => row.status === "In Progress");
-    if (drafts.length) return smartCarePreflight(new Blob([JSON.stringify({ clientId, diagnoses })]));
-    if ((await getPending()).length) {
+    const draft = await smartCareInspectDrafts(input, existing);
+    if (draft.status !== "no_draft" && draft.status !== "matching_draft") return draft;
+    const pendingBeforeFiling = await getPending();
+    if (draft.status === "matching_draft") {
+      const reason = "Unsigned validation evidence for the matching draft's stored version is unavailable.";
+      return {
+        status: "filing_blocked", clientId, matchingDocumentId: draft.documentId,
+        reason: pendingBeforeFiling.length ? `${reason} SmartCare also has pending work that needs review.` : reason,
+      };
+    }
+    if (pendingBeforeFiling.length) {
       return { status: "filing_blocked", clientId, reason: "SmartCare already has pending work that needs review." };
     }
 
