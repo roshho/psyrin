@@ -113,7 +113,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       if (result.Error || typeof result.UnsavedChangeHTML !== "string") throw new Error("The SmartCare pending list could not be confirmed.");
       if (result.UnsavedChangeHTML === "" && result.UnsavedChangeId === 0) return [];
       const page = new DOMParser().parseFromString(result.UnsavedChangeHTML, "text/html");
-      const entries = [...page.querySelectorAll('[onclick^="OpenUnsavedChangesDocument("]')];
+      const entries = [...page.querySelectorAll("a[href], [onclick]")];
       if (entries.length === 0) throw new Error("SmartCare returned unrecognized pending work.");
       return entries.map(element => {
         const handler = element.getAttribute("onclick") ?? "";
