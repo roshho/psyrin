@@ -12,7 +12,7 @@
 
 1. Resolve the entire input in SmartCare before writing. Record how the script chooses among multiple catalog rows for one ICD-10 code. Match only the exact code requested and check that the selected mappings make sense for an unsigned document.
 2. Read the existing documents and keep the target client, observed starting state, and any document ID the run creates. Test document-list filters and pagination before treating an absent row as proof that the client has no draft.
-3. Replay the unsigned save flow and verify the stored client ID, document ID, **In Progress** status, and exact diagnosis rows with independent reads. Reuse the same verified draft on a repeat run. A known draft that differs after a corrected retry needs to be reconciled to the full corrected list.
+3. Replay the unsigned save flow and verify the stored client ID, document ID, **In Progress** status, and exact diagnosis rows with independent reads. Reuse the same verified draft on an identical repeat run. A corrected retry requires a verified restoration path for the state found in SmartCare.
 4. Interrupt separate trials after **Insert**, after autosave, and after the final update is sent. Re-read before attempting another write and report an unclear outcome if the session prevents verification. The trial results are recorded below.
 5. Treat a different selected client, session replacement, a changed draft, or an ambiguous existing draft as a reason to stop before writing. The production sharing risks are inferred from the session-dependent requests and observed active-session warning.
 
@@ -41,6 +41,11 @@ The [B–D regression tests](../tests/smartcare-records.test.cjs) run the JSON-f
 - **Verified in SmartCare.** Choosing Validate on the existing matching scratch draft sent an update with a zero pending ID. SmartCare reported successful validation and kept the draft In Progress. The update changed its stored modification time.
 - **Verified with simulated responses.** When an existing draft has the exact ordered rows and lacks attributable validation evidence, filing returns `filing_blocked` with the matching ID and reports pending work if present. A differing draft or multiple In Progress drafts return `draft_conflict`. The tests confirm the saved rows, status, version, document count, and Unsaved Changes are preserved. All of these filing outcomes use only reads.
 - **Unproven.** The available protocol has yet to establish either a read-only Validate action or stored evidence of successful unsigned validation for the exact document, version, and ordered rows. Acceptance requires that evidence and independent confirmation that the modification time, rows, status, document count, and Unsaved Changes are preserved.
+
+## Correcting a verified filing
+
+- **Verified in simulation.** With changed input, the script reads the recorded draft and checks Unsaved Changes if the saved rows, version, and status still match. It reports `draft_conflict` for a changed draft, pending work, or missing correction and restoration proof. The tests confirm that the filing journal, saved documents, and pending work are preserved.
+- **Live proof unavailable.** The supplied signed-in tab belonged to another session, and a separate tab reached the SmartCare sign-in page with an active-session warning. The check stopped before reaching scratch client `14815`. Earlier scratch work verified discarding an unsaved edit and deleting a draft created by the filing. A saved in-place correction and its restoration still require direct HTTP proof on a disposable filing-owned draft. Independently confirm the same document ID, successful unsigned validation, In Progress status, and the exact corrected rows in order. Then verify that restoration returns that ID to In Progress with its original ordered rows and clears the attempt's pending work.
 
 ## Shared-session findings
 
