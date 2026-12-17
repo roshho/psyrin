@@ -454,6 +454,47 @@ test("a retry stops when the recorded draft is missing from the Documents list",
   assert.deepEqual(Array.from(listed.documents, row => row.documentId), ["600", "701"]);
 });
 
+test("a corrected retry preserves a pending draft after the autosave response is lost", async () => {
+  const fixture = trainingFixture();
+  fixture.afterResponse = operation => {
+    if (operation === "Autosave") throw new TypeError("The autosave response was lost.");
+  };
+  const browser = fixture.tab();
+
+  const interrupted = await browser.smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(interrupted.status, "recovery_required");
+  assert.equal(fixture.storage.size, 1);
+  const [[key, recorded]] = fixture.storage;
+  assert.equal(key, "psyrin:filing:v1:1:14815");
+  const attempt = JSON.parse(recorded);
+  assert.equal(attempt.awaiting, "autosave");
+  assert.equal(attempt.pendingId, undefined);
+  assert.equal(attempt.documentId, undefined);
+  assert.equal(fixture.events.includes("update"), false);
+  const pending = structuredClone([...fixture.pending.values()]);
+  assert.deepEqual(pending, [{
+    id: "201", client: clientId, screen: "978", documentId: "0",
+    rows: [diagnoses[0], { ...diagnoses[1], severity: "" }, { ...diagnoses[2], severity: "" }],
+  }]);
+  const starting = await browser.smartCareReadback({ clientId, allDates: true });
+  assert.deepEqual(structuredClone(starting.documents), [signed]);
+  delete fixture.afterResponse;
+
+  const reopened = fixture.tab();
+  const eventCount = fixture.events.length;
+  const retry = await reopened.smartCareFile(diagnosisFile(corrected));
+
+  assert.equal(retry.status, "recovery_required");
+  assert.match(retry.reason, /autosave.*pending item ID/i);
+  assert.deepEqual([...fixture.storage], [[key, recorded]]);
+  assert.deepEqual([...fixture.pending.values()], pending);
+  const writes = ["new", "InsertCustomGrid", "Autosave", "DeleteUnsavedChangesById", "update", "deletedocument"];
+  assert.deepEqual(fixture.events.slice(eventCount).filter(operation => writes.includes(operation)), []);
+  const listed = await reopened.smartCareReadback({ clientId, allDates: true });
+  assert.deepEqual(structuredClone(listed.documents), [signed]);
+});
+
 test("a corrected retry stops when the recorded autosave is missing from Unsaved Changes", async () => {
   const fixture = trainingFixture();
   fixture.afterRecord = attempt => {
