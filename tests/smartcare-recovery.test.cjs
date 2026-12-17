@@ -224,6 +224,57 @@ async function leaveRecordedSave(fixture) {
   delete fixture.afterRecord;
 }
 
+test("an unconfirmed final save preserves the draft on identical and corrected retries", async () => {
+  const fixture = trainingFixture();
+  fixture.afterResponse = operation => {
+    if (operation === "update") throw new TypeError("Failed to fetch");
+  };
+
+  const interrupted = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(interrupted.status, "recovery_required");
+  assert.equal(interrupted.clientId, clientId);
+  assert.equal(interrupted.documentId, undefined);
+  const recorded = [...fixture.storage.entries()];
+  assert.equal(recorded.length, 1);
+  const attempt = JSON.parse(recorded[0][1]);
+  assert.equal(attempt.awaiting, "save");
+  assert.equal(attempt.pendingId, "201");
+  assert.equal(attempt.documentId, undefined);
+  assert.equal(fixture.pending.size, 0);
+
+  const browser = fixture.tab();
+  const readbackInput = { clientId, documentId: "701", diagnoses, allDates: true };
+  assert.equal((await browser.smartCareReadback(readbackInput)).status, "verified");
+  assert.match(interrupted.reason, /evidence linking the saved document to this filing attempt/);
+
+  const identical = await browser.smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(identical.status, "recovery_required");
+  assert.equal(identical.documentId, undefined);
+  assert.match(identical.reason, /evidence linking the saved document to this filing attempt/);
+  assert.deepEqual([...fixture.storage.entries()], recorded);
+  assert.equal(fixture.pending.size, 0);
+
+  const unrelated = { id: "81", client: clientId, screen: "978", documentId: "0" };
+  fixture.pending.set(unrelated.id, unrelated);
+
+  const retry = await browser.smartCareFile(diagnosisFile(corrected));
+
+  assert.equal(retry.status, "recovery_required");
+  assert.equal(retry.documentId, undefined);
+  assert.match(retry.reason, /evidence linking the saved document to this filing attempt/);
+  assert.deepEqual([...fixture.storage.entries()], recorded);
+  assert.deepEqual([...fixture.pending.values()], [unrelated]);
+  const stored = await browser.smartCareReadback(readbackInput);
+  assert.equal(stored.status, "verified");
+  const listed = await browser.smartCareReadback({ clientId, allDates: true });
+  assert.deepEqual(structuredClone(listed.documents), [signed, { documentId: "701", status: "In Progress", version: "1" }]);
+  const writes = ["new", "InsertCustomGrid", "Autosave", "update", "deletedocument", "DeleteUnsavedChangesById"];
+  const operationsAfterSave = fixture.events.slice(fixture.events.indexOf("update") + 1);
+  assert.deepEqual(operationsAfterSave.filter(operation => writes.includes(operation)), []);
+});
+
 test("retry preserves the saved draft if clinician pending work appears during its readback", async () => {
   const fixture = trainingFixture();
   await leaveRecordedSave(fixture);
