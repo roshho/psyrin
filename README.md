@@ -30,11 +30,19 @@ The filing script runs in the signed-in SmartCare training tab so it can make di
 3. Paste the contents of `dist/smartcare-readback.js`, `dist/smartcare-preflight.js`, and `dist/smartcare-file.js` into the console in that order.
 4. Run `await smartCareFile()` and choose a JSON file in the [assignment input format](docs/instructions.md). You can also pass a `File` or a JSON `Blob` as the argument. Use `await smartCarePreflight()` to review the catalog and any existing drafts before filing.
 
-- `filed` returns the independently verified In Progress document ID. `already_filed` confirms the recorded, validated draft on an identical rerun.
-- Invalid input, unresolved catalog mappings, session or chart problems, and draft conflicts stop the filing. `filing_failed` reports a failed attempt whose starting state was restored.
-- `recovery_required` means the run could not safely confirm or restore the result. Use the same browser profile for a retry because ownership is recorded there. A retry can discard a confirmed pending item or restore a confirmed, unfinished filing before applying corrected input. An unknown write outcome or an unexpected edit requires operator review.
+The JSON contains `clientId` as a string of digits and a nonempty `diagnoses` array in document order. Each diagnosis supplies `icd10` and `type`. Omit `severity` to leave it blank in SmartCare.
 
-An exact match with no filing record is reported by preflight. The script requires unsigned validation that can be attributed to the same document before treating it as a successful repeat. See the [findings](docs/smartcare-exploration.md) for the live results and recovery limits.
+- `filed` returns the independently verified In Progress document ID. `already_filed` confirms the same validated draft on an identical rerun. For client A, use `await smartCareReadback({ clientId: "14824", allDates: true })` to check the Documents list and count.
+- `input_cancelled` means the file picker was dismissed. Invalid input, an unresolved catalog mapping, a session or chart problem, and a draft conflict each stop the filing. `filing_failed` means the script confirmed restoration of the starting state.
+- `recovery_required` means the run could not safely confirm or restore the result. Reopen the correct chart in the same signed-in browser profile, where the filing attempt is recorded, and check Documents and Unsaved Changes before retrying. A retry can restore confirmed work from an unfinished filing before applying corrected input. An unknown write outcome or an unexpected edit requires operator review.
+
+An exact match with no filing record is reported by preflight. The script requires unsigned validation that can be attributed to the same document before treating it as a successful repeat.
+
+### Client A evidence
+
+The recorded training-portal run left client `14824` with validated, unsigned Diagnosis Document `346618` in In Progress status. The identical rerun returned `already_filed` for the same ID, and the all-date list showed one Diagnosis Document. [Training findings](docs/smartcare-exploration.md)
+
+`npm test` exercises clean creation and the identical rerun with A's standard JSON against simulated SmartCare HTTP responses. It checks the stored client, document ID, version, status, validation response, and exact ordered rows. [Filing tests](tests/smartcare-filing.test.cjs)
 
 ## Development setup
 
