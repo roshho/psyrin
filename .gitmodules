@@ -1,0 +1,3 @@
+[submodule "docs/github/dev-kit"]
+	path = docs/github/dev-kit
+	url = https://github.com/roshho/dev-kit.git

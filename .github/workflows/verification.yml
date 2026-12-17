@@ -1,0 +1,125 @@
+name: Verification
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  project:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      profile: ${{ steps.options.outputs.profile }}
+      docker: ${{ steps.options.outputs.docker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: options
+        shell: bash
+        run: |
+          profile=$(jq -er '.profile | select(. == "minimal" or . == "backend" or . == "frontend" or . == "fullstack")' .dev-kit/manifest.json)
+          docker=$(jq -r '.docker | if type == "boolean" then . else error("docker must be a boolean") end' .dev-kit/manifest.json)
+          printf 'profile=%s\ndocker=%s\n' "$profile" "$docker" >> "$GITHUB_OUTPUT"
+
+  engineering:
+    needs: project
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: needs.project.outputs.profile == 'backend' || needs.project.outputs.profile == 'fullstack'
+        with:
+          version: '0.12.9'
+          checksum: ec7a99cd05e0cd7f80243f135ce1361c76835cb0ee60055d14d20eba8eba1460
+          require-checksums: true
+          enable-cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.project.outputs.profile == 'frontend' || needs.project.outputs.profile == 'fullstack'
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - run: python3 scripts/dev_checks.py setup
+      - run: python3 scripts/dev_checks.py verify
+      - run: python3 scripts/dev_checks.py test-integration
+      - run: python3 scripts/dev_checks.py build
+
+  security:
+    needs: project
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.12.9'
+          checksum: ec7a99cd05e0cd7f80243f135ce1361c76835cb0ee60055d14d20eba8eba1460
+          require-checksums: true
+          enable-cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.project.outputs.profile == 'frontend' || needs.project.outputs.profile == 'fullstack'
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - name: Install pinned scanners
+        run: bash scripts/install_ci_scanners.sh
+      - run: python3 scripts/dev_checks.py secrets
+      - run: python3 scripts/dev_checks.py static
+      - run: python3 scripts/dev_checks.py dependencies
+
+  browser:
+    needs: project
+    if: needs.project.outputs.profile == 'fullstack'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.12.9'
+          checksum: ec7a99cd05e0cd7f80243f135ce1361c76835cb0ee60055d14d20eba8eba1460
+          require-checksums: true
+          enable-cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - run: python3 scripts/dev_checks.py setup
+      - run: python3 scripts/dev_checks.py browser-setup
+        env:
+          DEV_KIT_BROWSER_DEPS: '1'
+      - run: python3 scripts/dev_checks.py test-e2e
+
+  containers:
+    needs: project
+    if: needs.project.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Trivy
+        shell: bash
+        run: |
+          install -d "$RUNNER_TEMP/dev-kit-bin"
+          trivy_archive="$RUNNER_TEMP/trivy.tar.gz"
+          curl --fail --silent --show-error --location --output "$trivy_archive" https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          printf '%s  %s\n' 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6' "$trivy_archive" | sha256sum --check --strict
+          tar -xzf "$trivy_archive" -C "$RUNNER_TEMP/dev-kit-bin" trivy
+          printf '%s\n' "$RUNNER_TEMP/dev-kit-bin" >> "$GITHUB_PATH"
+      - run: python3 scripts/dev_checks.py containers
+        env:
+          POSTGRES_PASSWORD: ci-compose-validation-only

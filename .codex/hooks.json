@@ -1,0 +1,42 @@
+{
+  "description": "Local secret screening and fast verification for material changes",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/codex_hook.py\"",
+            "timeout": 30,
+            "statusMessage": "Checking the prompt for secrets"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(apply_patch|Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/codex_hook.py\"",
+            "timeout": 40,
+            "statusMessage": "Checking application edits"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/codex_hook.py\"",
+            "timeout": 100,
+            "statusMessage": "Verifying material project changes"
+          }
+        ]
+      }
+    ]
+  }
+}

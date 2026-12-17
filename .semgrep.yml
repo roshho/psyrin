@@ -1,0 +1,33 @@
+rules:
+  - id: python-shell-true
+    languages: [python]
+    message: Pass a list of arguments and leave shell execution disabled.
+    severity: ERROR
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.check_output(..., shell=True, ...)
+          - pattern: subprocess.check_call(..., shell=True, ...)
+  - id: python-unsafe-yaml-load
+    languages: [python]
+    message: Load untrusted YAML using yaml.safe_load.
+    severity: ERROR
+    patterns:
+      - pattern-either:
+          - pattern: yaml.unsafe_load(...)
+          - pattern: yaml.load(..., Loader=yaml.Loader, ...)
+          - pattern: yaml.load(..., Loader=yaml.UnsafeLoader, ...)
+  - id: browser-unsafe-eval
+    languages: [javascript, typescript]
+    message: Parse data as data and avoid evaluating dynamic JavaScript.
+    severity: ERROR
+    pattern: eval(...)
+  - id: browser-html-injection
+    languages: [javascript, typescript]
+    message: Render content as text or sanitize it at a reviewed boundary.
+    severity: ERROR
+    pattern-either:
+      - pattern: $ELEMENT.innerHTML = $HTML
+      - pattern: <$ELEMENT dangerouslySetInnerHTML={$HTML} />
