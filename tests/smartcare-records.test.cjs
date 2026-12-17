@@ -241,6 +241,15 @@ function simulateSmartCare(t, {
     reads,
     writes,
     records: () => structuredClone(state),
+    journal: () => Object.entries(browser.localStorage),
+    editSavedDocument(documentId, changes) {
+      const document = state.saved.find(item => item.documentId === documentId);
+      assert.ok(document);
+      Object.assign(document, structuredClone(changes));
+    },
+    addPending(item) {
+      state.pending.push(structuredClone(item));
+    },
   };
 }
 
@@ -432,6 +441,86 @@ test("C reports review when an unsigned validation response is followed by an in
   assert.deepEqual(chart.records().pending, []);
   assert.ok(chart.writes.every(write => write.action !== "deletedocument"));
 });
+
+const scratchClientId = "14815";
+const scratchDocumentId = "91007";
+
+test("changed input preserves a verified filing when in-place correction and restoration lack proof", async t => {
+  const clientId = scratchClientId;
+  const documentId = scratchDocumentId;
+  const chart = simulateSmartCare(t, { clientId, nextDocumentId: documentId, saved: [signedDocument] });
+  assert.deepEqual(structuredClone(await chart.file()), { status: "filed", clientId, documentId });
+  const starting = chart.records();
+  const journal = chart.journal();
+  assert.equal(journal.length, 1);
+  const reads = chart.reads.length;
+  const writes = chart.writes.length;
+
+  const result = await chart.file(standardRows.slice(0, 2));
+
+  assert.equal(result.status, "draft_conflict");
+  assert.equal(result.clientId, clientId);
+  assert.deepEqual(structuredClone(result.documentIds), [documentId]);
+  assert.match(result.reason, /direct HTTP proof of a saved in-place correction and restoration/);
+  const retryReads = chart.reads.slice(reads);
+  assert.ok(retryReads.some(read => read.kind === "editor" && read.documentId === documentId));
+  assert.ok(retryReads.some(read => read.kind === "pending list"));
+  assert.deepEqual(chart.writes.slice(writes), []);
+  assert.deepEqual(chart.records(), starting);
+  assert.deepEqual(chart.journal(), journal);
+  assert.deepEqual(structuredClone(await chart.file()), { status: "already_filed", clientId, documentId });
+});
+
+const changedFilingStates = [
+  {
+    name: "reordered diagnosis rows",
+    change: chart => chart.editSavedDocument(scratchDocumentId, { diagnoses: storedStandardRows.toReversed() }),
+    reason: /ordered diagnosis rows differ/,
+  },
+  {
+    name: "a new document version",
+    change: chart => chart.editSavedDocument(scratchDocumentId, { version: "2" }),
+    reason: /version differs/,
+  },
+  {
+    name: "a signed document",
+    change: chart => chart.editSavedDocument(scratchDocumentId, { status: "Signed" }),
+    reason: /no longer In Progress/,
+  },
+  {
+    name: "a pending edit",
+    change: chart => chart.addPending({ id: "223", clientId: scratchClientId, documentId: scratchDocumentId }),
+    reason: /unresolved pending work/,
+  },
+  {
+    name: "unrecognized pending work",
+    change: chart => chart.addPending({ html: '<a href="#" onclick="OpenOtherPendingWork(99)">Clinician pending edit</a>' }),
+    reason: /unrecognized pending item/,
+  },
+];
+
+for (const { name, change, reason } of changedFilingStates) {
+  test(`changed input reports ${name} as a conflict and preserves the observed state`, async t => {
+    const clientId = scratchClientId;
+    const documentId = scratchDocumentId;
+    const chart = simulateSmartCare(t, { clientId, nextDocumentId: documentId });
+    assert.equal((await chart.file()).status, "filed");
+    change(chart);
+    const starting = chart.records();
+    const journal = chart.journal();
+    const writes = chart.writes.length;
+
+    const result = await chart.file(standardRows.slice(0, 2));
+
+    assert.equal(result.status, "draft_conflict");
+    assert.equal(result.clientId, clientId);
+    assert.deepEqual(structuredClone(result.documentIds), [documentId]);
+    assert.match(result.reason, reason);
+    assert.deepEqual(chart.writes.slice(writes), []);
+    assert.deepEqual(chart.records(), starting);
+    assert.deepEqual(chart.journal(), journal);
+  });
+}
 
 const dInput = [...standardRows, { icd10: "F99.99", type: "Additional" }];
 const catalogRejections = [

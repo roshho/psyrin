@@ -113,10 +113,15 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
 
     async function verifyOwnedDraft(attempt: Attempt) {
       const read = await smartCareReadback({ clientId, documentId: attempt.documentId, allDates: true });
-      if (read.status !== "read" || read.document.documentId !== attempt.documentId ||
-          (attempt.documentVersion !== undefined && read.document.version !== attempt.documentVersion) ||
-          await hashRows(read.diagnoses) !== attempt.inputHash) {
-        throw new Error("The filing-owned draft no longer matches the recorded rows and status.");
+      if (read.status === "not_in_progress") throw new Error("The filing-owned draft is no longer In Progress.");
+      if (read.status !== "read" || read.document.documentId !== attempt.documentId) {
+        throw new Error("reason" in read ? read.reason : "The filing-owned draft could not be confirmed in SmartCare.");
+      }
+      if (attempt.documentVersion !== undefined && read.document.version !== attempt.documentVersion) {
+        throw new Error("The filing-owned draft version differs from the recorded version.");
+      }
+      if (await hashRows(read.diagnoses) !== attempt.inputHash) {
+        throw new Error("The filing-owned draft's ordered diagnosis rows differ from the recorded rows.");
       }
       return read.document;
     }
@@ -162,9 +167,15 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     const prior: Attempt | undefined = recorded ? JSON.parse(recorded) : undefined;
     if (prior) {
       if (prior.finished && prior.inputHash !== inputHash) {
+        let reason = "Changing a verified filing requires direct HTTP proof of a saved in-place correction and restoration of the original draft.";
+        try {
+          await verifyOwnedDraft(prior);
+          if ((await getPending()).length) reason = "SmartCare has unresolved pending work.";
+        } catch (error) {
+          reason = error instanceof Error ? error.message : "The saved filing or Unsaved Changes could not be confirmed.";
+        }
         return {
-          status: "draft_conflict", clientId, documentIds: prior.documentId ? [prior.documentId] : [],
-          reason: "This chart already has a completed filing attempt with different diagnoses.",
+          status: "draft_conflict", clientId, documentIds: prior.documentId ? [prior.documentId] : [], reason,
         };
       }
       try {
