@@ -103,7 +103,7 @@ class FixtureDOMParser {
         };
       },
       querySelectorAll(selector) {
-        if (selector === '[onclick^="OpenUnsavedChangesDocument("]') {
+        if (selector === "a[href], [onclick]") {
           return [...markup.matchAll(/<a onclick="OpenUnsavedChangesDocument\([^"]*">/g)]
             .map(([link]) => ({ getAttribute: name => attribute(link, name) }));
         }

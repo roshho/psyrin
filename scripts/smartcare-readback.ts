@@ -137,7 +137,10 @@ globalThis.smartCareReadback = async function smartCareReadback(input) {
         const row = link.closest("tr");
         const documentId = link.getAttribute("onclick")?.match(/,\s*978,\s*(\d+),/)?.[1];
         if (!documentId || !row) throw new Error("SmartCare returned an unrecognized Diagnosis Document link.");
-        return { documentId, status: cellText(row, 3), version: cellText(row, 4) };
+        const status = cellText(row, 3);
+        const version = cellText(row, 4);
+        if (!status || !version) throw new Error("SmartCare did not return the Diagnosis Document status or version.");
+        return { documentId, status, version };
       });
   }
 

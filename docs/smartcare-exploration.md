@@ -6,7 +6,7 @@
 - Starting **New**, choosing a diagnosis, and clicking **Insert** sent `InsertCustomGrid` to `BasePages/Detail.aspx`. The grid showed the row while the document status still read **New**. The Save flow called `AjaxUnSavedChanges.aspx` and received an `UnsavedChangeId`. It then posted `action=update` to `BasePages/Documents.aspx` with that ID and `ActionSignOrComplete=false`.
 - The scratch experiment saved `346580`, an **In Progress** document with one row, `F33.1` Primary with Medium severity. The list returned both scratch drafts. SmartCare permits multiple unsigned Diagnosis Documents on one client. An identical second save was untested.
 - Direct HTTP requests to `BasePages/List.aspx` and `BasePages/Documents.aspx` returned the stored documents and rows. The readback probe verified both scratch drafts and reported a mismatch for deliberately different input. It also stopped on a wrong chart and on a browser showing the active-session warning.
-- `F33.1` returned several SNOMED mappings. The full **Diagnosis ICD-10** popup returned 12 matching rows for `F33.1` and **No data to display** for `F99.99`. Validate all requested codes before starting a draft. For the eventual client D run, report the invalid input if that exact lookup still yields no match.
+- `F33.1` returned several SNOMED mappings. The full **Diagnosis ICD-10** popup returned 12 matching rows for `F33.1` and **No data to display** for `F99.99`. Resolve the full input before opening a new draft so an unresolved code cannot leave a partial filing.
 
 ## Checks identified during exploration
 
@@ -23,14 +23,17 @@ The [filing script](../scripts/smartcare-file.ts) requests server validation and
 | Client | Verified filing outcome |
 | --- | --- |
 | A `14824` | Created `346618`, In Progress, with the three ordered rows. An identical rerun returned `already_filed` with the same ID. The all-date list showed one Diagnosis Document. |
-| B `14838` | SmartCare copied `F43.23` into the new draft, causing a duplicate diagnosis order warning on the first attempt. Rollback left no Diagnosis Document. After removing only the temporary copied row, the script created and verified `346620` with the three requested rows. `F43.23` remained on Client Summary. |
-| C `14873` | Reviewed the Flag Alert, which listed coverage and copay flags. Created and verified unsigned `346621`. An all-date read confirmed that document `611` remained Signed at version 1. |
-| D `14840` | The direct catalog lookup returned no exact match for `F99.99`. The script returned `catalog_no_match`. The Documents and pending lists confirmed that the run left no draft or pending edit. |
+| B `14838` | The starting all-date Documents list contained 105 other documents and no Diagnosis Document. SmartCare carried `F43.23` into the new draft, causing a duplicate diagnosis order warning on the first attempt. After restoration, the retry removed the temporary copy and independently verified the three requested rows in In Progress document `346620`. Client Summary still showed `F43.23` as Primary. |
+| C `14873` | The operator reviewed the Flag Alert, which listed coverage and copay flags, before running the filing. The script independently verified the requested rows in unsigned In Progress document `346621`. An all-date read confirmed that the prior document `611` remained Signed at version 1. |
+| D `14840` | The direct catalog lookup returned no exact match for `F99.99`. The script reported `catalog_no_match` for that code before opening a draft. Independent Documents and Unsaved Changes reads confirmed both lists remained empty. |
+
+The [B–D regression tests](../tests/smartcare-records.test.cjs) run the JSON-file entry point against simulated SmartCare HTTP responses. They verify the exact B and C filings, protection for a draft on a later all-date page, and safe stops on incomplete document reads or unrecognized pending work. D's simulated chart starts with saved and pending work to check its preservation when a code is absent, a recorded mapping is stale, or multiple exact matches have no verified selection. C's simulation starts after the operator's alert review. The live evidence above comes from the recorded training runs.
 
 ## Additional protocol findings
 
 - **Verified.** SmartCare exposes both catalog mappings marked with `*` and plain ICD-10 variants. The script uses the code ID and SNOMED mapping from successfully validated scratch document `346567` for the three assignment codes, and verifies that pair still exists in the live catalog before using it.
 - **Verified.** The opening Documents grid uses a limited date filter. The all-date request uses `DateFilter=112`, and the script checks the chart and walks the returned page count. It also reads the Unsaved Changes list separately.
+- **Verified in simulation.** A Diagnosis Document with a missing status or version makes the starting Documents list unconfirmed. An unrecognized link or click handler in Unsaved Changes blocks filing even when the list also contains the filing's own pending item.
 - **Verified.** The Validate button submits an `update` with `ActionSignOrComplete=true` so SmartCare performs its server validation. After the response, the web application branches between reporting successful validation and invoking separate signature or completion processing. The script reads the validation fields directly and confirms the saved document is In Progress. The scratch and assignment runs remained unsigned.
 - **Verified.** The editing page's raw HTTP response has a blank status label. SmartCare fills it in after loading the page metadata. The readback uses the document ID and status from that metadata along with the Documents list and the ordered stored rows.
 - **Verified.** A new draft may contain a copy of the chart diagnosis, as with B. The copy had a negative row ID and a provisional document version ID of `-1`. Removing such a row from the new draft was tested on scratch data before retrying B. The chart diagnosis remained visible afterwards.
@@ -44,6 +47,9 @@ The [filing script](../scripts/smartcare-file.ts) requests server validation and
 - **Verified.** The readback probe encountered an active-session warning after another session took over. Treat this as a stop condition and inspect the saved document and pending edits after signing back in.
 - **Inferred.** A clinician can change the selected chart between two requests. Compare the target context before and after each request. If it changes during a write, inspect SmartCare's stored state before attempting recovery.
 - **Inferred.** A clinician can edit or sign an unsigned draft between an ownership check and a write. Re-read status, version, rows, and pending edits before relying on a recorded filing state. Separate browser session context or server-side version checks would reduce the remaining race if SmartCare supports them.
+- **Inferred.** A clinician can create pending work after the starting check. The script checks Unsaved Changes again before saving and requires it to show only the identified filing item. The browser lock covers runs in one profile. An operator can coordinate a filing window with the clinician to reduce changes between HTTP requests.
+
+On scratch data, capture the pending-list markup for other document types to verify which controls identify individual edits. Check whether the catalog exposes an authoritative default that can resolve multiple exact matches beyond the three scratch-verified codes.
 
 ## Interruption points
 
