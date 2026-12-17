@@ -11,6 +11,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
   const pendingPath = "AjaxUnSavedChanges.aspx";
   const documentNamespace = "http://tempuri.org/DataSetDocumentMaster.xsd";
   const schemaInstance = "http://www.w3.org/2001/XMLSchema-instance";
+  const initialDocumentVersion = "1";
   const types = new Map([["Primary", 140], ["Additional", 142], ["Provisional", 141]]);
   const severities = new Map([["Low", 150], ["Medium", 151], ["High", 152]]);
 
@@ -20,48 +21,55 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     pendingId?: string;
     documentId?: string;
     documentVersion?: string;
+    restoring?: boolean;
     awaiting?: "autosave" | "save";
+    saveRejected?: boolean;
     validationPassed?: boolean;
     finished?: boolean;
   };
 
   class ContextChanged extends Error {}
 
+  function filingContext() {
+    return {
+      timestamp: document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value,
+      historyId: String(globalThis.CurrentHistoryId ?? ""),
+      bannerTab: String(globalThis.globalBannerTabIndex ?? ""),
+      operator: String(globalThis.ApplicationLoggedInUserID ?? ""),
+    };
+  }
+
   globalThis.smartCareFile = async function smartCareFile(file) {
     if (typeof globalThis.smartCarePrepare !== "function") {
       return { status: "preflight_failed", reason: "Load the SmartCare readback and preflight scripts before the filing script." };
     }
-    const operator = String(globalThis.ApplicationLoggedInUserID ?? "");
+    const context = filingContext();
     const input = await smartCarePrepare(file);
     if (input.status !== "prepared") return input;
     try {
       if (!navigator.locks) throw new Error("This browser cannot guard against concurrent filing attempts.");
       return await navigator.locks.request(`smartcare-filing:${input.clientId}`, { ifAvailable: true }, async lock => {
         if (!lock) return { status: "preflight_failed", reason: "Another filing is running for this chart in this browser." };
-        if (!/^\d+$/.test(operator) || String(globalThis.ApplicationLoggedInUserID ?? "") !== operator) {
-          return { status: "session_unavailable", clientId: input.clientId, reason: "The SmartCare operator session could not be confirmed before filing." };
-        }
-        return fileOnChart(input, operator);
+        return fileOnChart(input, context);
       });
     } catch (error) {
+      if (error instanceof ContextChanged) return { status: "session_unavailable", clientId: input.clientId, reason: error.message };
       return { status: "preflight_failed", reason: error instanceof Error ? error.message : "The filing could not start." };
     }
   };
 
-  async function fileOnChart(input: SmartCarePreparedInput, operator: string): Promise<SmartCareFilingResult> {
+  async function fileOnChart(input: SmartCarePreparedInput, context: ReturnType<typeof filingContext>): Promise<SmartCareFilingResult> {
     const { clientId, diagnoses, mappings } = input;
-    const timestamp = document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value;
-    const historyId = String(globalThis.CurrentHistoryId ?? "");
-    const bannerTab = String(globalThis.globalBannerTabIndex ?? "");
+    const { timestamp, historyId, bannerTab, operator } = context;
     const key = `psyrin:filing:v1:${operator}:${clientId}`;
     const base = new URL("../", location.href);
     const inputHash = await hashRows(diagnoses);
 
     function assertContext() {
-      if (!timestamp || !/^\d+$/.test(historyId) || !/^\d+$/.test(bannerTab) ||
-          String(globalThis.ClientID) !== clientId || String(globalThis.CurrentHistoryId) !== historyId ||
-          String(globalThis.globalBannerTabIndex) !== bannerTab || String(globalThis.ApplicationLoggedInUserID) !== operator ||
-          document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value !== timestamp) {
+      const current = filingContext();
+      if (!timestamp || !/^\d+$/.test(operator) || !/^\d+$/.test(historyId) || !/^\d+$/.test(bannerTab) ||
+          String(globalThis.ClientID) !== clientId || current.historyId !== historyId || current.bannerTab !== bannerTab ||
+          current.operator !== operator || current.timestamp !== timestamp) {
         throw new ContextChanged("The SmartCare session, chart, or active page changed.");
       }
     }
@@ -84,10 +92,18 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       return html;
     }
 
+    async function readOnChart(documentId?: string) {
+      assertContext();
+      const result = await smartCareReadback({ clientId, documentId, allDates: true });
+      assertContext();
+      if (result.status === "session_unavailable" || result.status === "wrong_client") {
+        throw new ContextChanged(result.reason);
+      }
+      return result;
+    }
+
     async function listDocuments() {
-      assertContext();
-      const listed = await smartCareReadback({ clientId, allDates: true });
-      assertContext();
+      const listed = await readOnChart();
       if (listed.status !== "listed") throw new Error("The full SmartCare Documents list could not be confirmed.");
       return listed.documents;
     }
@@ -112,13 +128,13 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     }
 
     async function verifyOwnedDraft(attempt: Attempt) {
-      const read = await smartCareReadback({ clientId, documentId: attempt.documentId, allDates: true });
+      const read = await readOnChart(attempt.documentId);
       if (read.status === "not_in_progress") throw new Error("The filing-owned draft is no longer In Progress.");
       if (read.status !== "read" || read.document.documentId !== attempt.documentId) {
         throw new Error("reason" in read ? read.reason : "The filing-owned draft could not be confirmed in SmartCare.");
       }
-      if (attempt.documentVersion !== undefined && read.document.version !== attempt.documentVersion) {
-        throw new Error("The filing-owned draft version differs from the recorded version.");
+      if (read.document.version !== (attempt.documentVersion ?? initialDocumentVersion)) {
+        throw new Error("The filing-owned draft version differs from the expected version.");
       }
       if (await hashRows(read.diagnoses) !== attempt.inputHash) {
         throw new Error("The filing-owned draft's ordered diagnosis rows differ from the recorded rows.");
@@ -135,27 +151,34 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
 
     async function restore(attempt: Attempt) {
       if (attempt.awaiting) throw new Error(`The ${attempt.awaiting} request was sent without a confirmed outcome. Operator review is required.`);
-      const pending = await getPending();
       const current = await listDocuments();
       const withoutOwned = current.filter(row => row.documentId !== attempt.documentId);
       if (snapshot(withoutOwned) !== attempt.baseline) throw new Error("The chart differs from the recorded starting state.");
-      if (pending.length) {
-        const item = pending[0];
-        if (pending.length !== 1 || !isOwnedPending(item, attempt)) {
-          throw new Error("The pending work cannot be attributed safely to this filing.");
-        }
+      const owned = current.find(row => row.documentId === attempt.documentId);
+      if (attempt.documentId && !owned && !attempt.restoring) {
+        throw new Error("The recorded draft is missing from the Documents list.");
+      }
+      if (owned) await verifyOwnedDraft(attempt);
+      const pending = await getPending();
+      const item = pending[0];
+      if (item && (pending.length !== 1 || !isOwnedPending(item, attempt))) {
+        throw new Error("The pending work cannot be attributed safely to this filing.");
+      }
+      if (!item && attempt.pendingId && !attempt.documentId && !attempt.restoring && !attempt.saveRejected) {
+        throw new Error("The recorded autosave is missing from Unsaved Changes.");
+      }
+      if (item || owned) {
+        attempt.restoring = true;
+        writeAttempt(attempt);
+      }
+      if (item) {
         await post(pendingPath, { FunctionName: "DeleteUnsavedChangesById" }, { UnsavedChangeId: item.id });
       }
-      if (attempt.documentId) {
-        if (!current.some(row => row.documentId === attempt.documentId)) {
-          if (snapshot(current) !== attempt.baseline) throw new Error("The filing-owned draft could not be located.");
-        } else {
-          await verifyOwnedDraft(attempt);
-          await post(documentPath, documentQuery, {
-            action: "deletedocument", ajaxRequest: "true", historyId,
-            requestParametersValues: `documentId=${attempt.documentId}^UnsavedChangeId=0^DocumentNavigationId=0^DocumentNavigationName=Diagnosis Document`,
-          });
-        }
+      if (owned) {
+        await post(documentPath, documentQuery, {
+          action: "deletedocument", ajaxRequest: "true", historyId,
+          requestParametersValues: `documentId=${owned.documentId}^UnsavedChangeId=0^DocumentNavigationId=0^DocumentNavigationName=Diagnosis Document`,
+        });
       }
       if (snapshot(await listDocuments()) !== attempt.baseline || (await getPending()).length) {
         throw new Error("SmartCare did not confirm restoration of the starting state.");
@@ -163,6 +186,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       localStorage.removeItem(key);
     }
 
+    assertContext();
     const recorded = localStorage.getItem(key);
     const prior: Attempt | undefined = recorded ? JSON.parse(recorded) : undefined;
     if (prior) {
@@ -172,6 +196,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
           await verifyOwnedDraft(prior);
           if ((await getPending()).length) reason = "SmartCare has unresolved pending work.";
         } catch (error) {
+          if (error instanceof ContextChanged) throw error;
           reason = error instanceof Error ? error.message : "The saved filing or Unsaved Changes could not be confirmed.";
         }
         return {
@@ -179,7 +204,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
         };
       }
       try {
-        if (prior.validationPassed && prior.documentId && prior.inputHash === inputHash) {
+        if (prior.validationPassed && prior.documentId && !prior.restoring && prior.inputHash === inputHash) {
           const verified = await verifyOwnedDraft(prior);
           if ((await getPending()).length) throw new Error("SmartCare has unresolved pending work.");
           writeAttempt({ ...prior, documentVersion: verified.version, finished: true });
@@ -192,9 +217,17 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     }
 
     const existing = await listDocuments();
-    const drafts = existing.filter(row => row.status === "In Progress");
-    if (drafts.length) return smartCarePreflight(new Blob([JSON.stringify({ clientId, diagnoses })]));
-    if ((await getPending()).length) {
+    const draft = await smartCareInspectDrafts(input, existing);
+    if (draft.status !== "no_draft" && draft.status !== "matching_draft") return draft;
+    const pendingBeforeFiling = await getPending();
+    if (draft.status === "matching_draft") {
+      const reason = "Unsigned validation evidence for the matching draft's stored version is unavailable.";
+      return {
+        status: "filing_blocked", clientId, matchingDocumentId: draft.documentId,
+        reason: pendingBeforeFiling.length ? `${reason} SmartCare also has pending work that needs review.` : reason,
+      };
+    }
+    if (pendingBeforeFiling.length) {
       return { status: "filing_blocked", clientId, reason: "SmartCare already has pending work that needs review." };
     }
 
@@ -286,6 +319,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
         writeAttempt(attempt);
       } else if (String(saved.ClientId) === clientId && documentId === "0" &&
           [saved.ValidationInfoHTML, saved.ErrorInfo, saved.ErrorHTML].some(value => typeof value === "string" && value.length > 0)) {
+        attempt.saveRejected = true;
         delete attempt.awaiting;
         writeAttempt(attempt);
       }
@@ -303,7 +337,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       writeAttempt({ ...attempt, documentVersion: verified.version, finished: true });
       return { status: "filed", clientId, documentId: attempt.documentId };
     } catch (error) {
-      if (error instanceof ContextChanged) return recoveryResult(attempt, error);
+      if (error instanceof ContextChanged || attempt.validationPassed) return recoveryResult(attempt, error);
       try {
         await restore(attempt);
         return { status: "filing_failed", clientId, reason: error instanceof Error ? error.message : "The filing failed and the starting state was restored." };

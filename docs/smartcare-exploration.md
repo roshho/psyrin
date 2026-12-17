@@ -13,7 +13,7 @@
 1. Resolve the entire input in SmartCare before writing. Record how the script chooses among multiple catalog rows for one ICD-10 code. Match only the exact code requested and check that the selected mappings make sense for an unsigned document.
 2. Read the existing documents and keep the target client, observed starting state, and any document ID the run creates. Test document-list filters and pagination before treating an absent row as proof that the client has no draft.
 3. Replay the unsigned save flow and verify the stored client ID, document ID, **In Progress** status, and exact diagnosis rows with independent reads. Reuse the same verified draft on an identical repeat run. A corrected retry requires a verified restoration path for the state found in SmartCare.
-4. Interrupt separate trials after **Insert**, after autosave, and after the final update is sent. The points are observed browser requests. What survives each interruption and which pending state can be reused are still untested. Re-read before attempting another write and report an unclear outcome if the session prevents verification.
+4. Interrupt separate trials after **Insert**, after autosave, and after the final update is sent. Re-read before attempting another write and report an unclear outcome if the session prevents verification. The trial results are recorded below.
 5. Treat a different selected client, session replacement, a changed draft, or an ambiguous existing draft as a reason to stop before writing. The production sharing risks are inferred from the session-dependent requests and observed active-session warning.
 
 ## Implementation results
@@ -38,7 +38,9 @@ The [B–D regression tests](../tests/smartcare-records.test.cjs) run the JSON-f
 - **Verified.** The editing page's raw HTTP response has a blank status label. SmartCare fills it in after loading the page metadata. The readback uses the document ID and status from that metadata along with the Documents list and the ordered stored rows.
 - **Verified.** A new draft may contain a copy of the chart diagnosis, as with B. The copy had a negative row ID and a provisional document version ID of `-1`. Removing such a row from the new draft was tested on scratch data before retrying B. The chart diagnosis remained visible afterwards.
 - **Verified.** Direct HTTP deletion of disposable scratch draft `346608` restored the prior Documents list and left the Unsaved Changes list empty. The script also rolled back a simulated validation failure after saving three rows in `346617`. It independently confirmed the starting state in both cases.
-- **Verified.** Opening an existing matching scratch draft and choosing Validate sent an update with a zero pending ID. SmartCare reported successful validation and kept the draft In Progress, and its stored modification time changed. The script therefore requires prior validation evidence before reporting success for an existing matching draft.
+- **Verified in SmartCare.** Choosing Validate on the existing matching scratch draft sent an update with a zero pending ID. SmartCare reported successful validation and kept the draft In Progress. The update changed its stored modification time.
+- **Verified with simulated responses.** When an existing draft has the exact ordered rows and lacks attributable validation evidence, filing returns `filing_blocked` with the matching ID and reports pending work if present. A differing draft or multiple In Progress drafts return `draft_conflict`. The tests confirm the saved rows, status, version, document count, and Unsaved Changes are preserved. All of these filing outcomes use only reads.
+- **Unproven.** The available protocol has yet to establish either a read-only Validate action or stored evidence of successful unsigned validation for the exact document, version, and ordered rows. Acceptance requires that evidence and independent confirmation that the modification time, rows, status, document count, and Unsaved Changes are preserved.
 
 ## Correcting a verified filing
 
@@ -56,6 +58,8 @@ On scratch data, capture the pending-list markup for other document types to ver
 
 ## Interruption points
 
+The recorded training trials used disposable work on scratch client `14815`. The simulated validation failure on saved document `346617` exercised real SmartCare deletion and fresh reads of both the Documents and Unsaved Changes lists. Those reads showed that both lists matched the starting state. The recorded trials do not include an interruption before the first write.
+
 | Point | Current evidence | Check on retry |
 | --- | --- | --- |
 | After a grid insert | **Verified with the script.** Stopped after the first insert request and before autosave. The retry with `Z59.00` removed successfully filed only the other two rows in `346627`. The later cleanup restored the starting lists. The earlier UI test also showed that an autosaved edit to an existing draft can survive a reload. | Check the pending item against the recorded attempt and compare it with the saved document. |
@@ -64,4 +68,12 @@ On scratch data, capture the pending-list markup for other document types to ver
 | After recording the save result, before independent readback | **Verified with the script.** Stopped after recording `346624`. The corrected retry removed that unfinished filing and verified `346625` with `F41.1` removed. The later cleanup restored the starting lists. | Confirm the recorded ID, exact original rows, and status before restoring or applying corrected input. |
 | After a manual save and before Validate | **Verified manually.** Save can leave a draft In Progress before the operator uses Validate. The automated path requests validation as part of its save. | Read back the saved rows and pending items before acting on a known document. |
 
-Continue by establishing server evidence that ties a lost save response to its resulting document. Current retry behavior preserves the chart and reports `recovery_required` if the connection between the attempt and SmartCare's stored state is unclear. Also verify a validation-only path for pre-existing matching drafts so they can satisfy a filing without any edits.
+### Simulated recovery regression checks
+
+The [public filing tests](../tests/smartcare-recovery.test.cjs) interrupt the JSON-file entry point before the first write, after a grid insert, after recording the autosave ID, and after recording the saved draft ID. A corrected retry independently reads back only `F33.1` Primary with Medium severity and `Z59.00` Provisional, in that order. The unrelated signed document remains and the pending list is empty.
+
+The tests verify that a restored validation failure returns `filing_failed` after fresh reads of both lists. They also exercise session replacement, an authentication failure, an operator switch during preflight, missing or incomplete readback, changed rows or version, signing, and pending work that appears during verification. The filing retains the attempt for review when it cannot confirm its target. If deletion was recorded and the session dropped before confirmation, a retry can proceed after fresh saved and pending reads match the starting state.
+
+Recovery expects version 1 for a newly saved draft before its first independent readback, consistent with the observed scratch draft. Shared-session activity can still occur between the final check and a write. These regression checks used simulated HTTP responses and made no new training portal writes.
+
+Continue by establishing server evidence that ties a lost save response to its resulting document. Current retry behavior preserves the chart and reports `recovery_required` if the connection between the attempt and SmartCare's stored state is unclear. For existing matching drafts, check whether SmartCare exposes a validation result tied to the stored version and rows or can validate with the modification time preserved.
