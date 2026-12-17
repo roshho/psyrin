@@ -145,6 +145,9 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     }
 
     async function restore(attempt: Attempt) {
+      if (attempt.awaiting === "autosave") {
+        throw new Error("The autosave outcome is unconfirmed. The filing has no verified SmartCare pending item ID. Review Unsaved Changes.");
+      }
       if (attempt.awaiting) throw new Error(`The ${attempt.awaiting} request was sent without a confirmed outcome. Operator review is required.`);
       const current = await listDocuments();
       const withoutOwned = current.filter(row => row.documentId !== attempt.documentId);
