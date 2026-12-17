@@ -32,10 +32,10 @@ The filing script runs in the signed-in SmartCare training tab so it can make di
 
 The JSON contains `clientId` as a string of digits and a nonempty `diagnoses` array in document order. Each diagnosis supplies `icd10` and `type`. Omit `severity` to leave it blank in SmartCare.
 
-- `filed` returns the independently verified In Progress document ID. `already_filed` confirms the same validated draft on an identical rerun. For client A, use `await smartCareReadback({ clientId: "14824", allDates: true })` to check the Documents list and count.
+- `filed` returns the independently verified In Progress document ID. `already_filed` confirms the same validated draft is the only In Progress Diagnosis Document on an identical rerun. For client A, use `await smartCareReadback({ clientId: "14824", allDates: true })` to check the Documents list and count.
 - `filing_blocked` with a `matchingDocumentId` means the existing draft has the requested rows and unsigned validation evidence for that stored version is unavailable. The result also reports any pending work found. The script leaves the draft and any pending work intact.
 - `input_cancelled` means the file picker was dismissed. Invalid input, an unresolved catalog mapping, a session or chart problem, and a draft conflict each stop the filing. `filing_failed` means the script confirmed restoration of the starting state.
-- `recovery_required` means the run could not safely confirm or restore the result. Reopen the correct chart in the same signed-in browser profile, where the filing attempt is recorded, and check Documents and Unsaved Changes before retrying. A retry can restore confirmed work from an unfinished filing before applying corrected input. An unknown write outcome or an unexpected edit requires operator review.
+- `recovery_required` means the run could not safely confirm or restore the result. Reopen the correct chart in the same signed-in browser profile, where the filing attempt is recorded, and inspect Documents and Unsaved Changes. A corrected retry can restore a verified unfinished saved draft. If Unsaved Changes shows a recorded autosave, the list can confirm its ID only. The script preserves the item and journal for operator review.
 - Changed input for a verified filing returns `draft_conflict` with the recorded document ID and the reason the correction stopped. In-place correction requires proof that a saved edit can be reversed on the same draft.
 
 ### Client A evidence
@@ -53,8 +53,8 @@ git submodule update --init
 ./docs/github/dev-kit/bin/dev-kit doctor
 make setup
 make verify
-npm ci
-npm test
 ```
+
+`make setup` installs the root TypeScript package from its lockfile. `make verify` runs its typecheck and simulated HTTP tests, which you can also run with `npm run typecheck` and `npm test`.
 
 Created in [T3 Code](https://t3.codes).

@@ -1,9 +1,7 @@
 const assert = require("node:assert/strict");
-const { webcrypto } = require("node:crypto");
-const { readFileSync } = require("node:fs");
-const { join } = require("node:path");
 const { test } = require("node:test");
-const { runInNewContext } = require("node:vm");
+const { openTab, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
+  require("./helpers/smartcare-browser.cjs");
 
 const clientId = "14815";
 const diagnoses = [
@@ -26,63 +24,25 @@ function diagnosisFile(rows) {
   return new Blob([JSON.stringify({ clientId, diagnoses: rows })]);
 }
 
-function cells(entries) {
-  return { cells: Array.from(entries, textContent => ({ textContent })) };
-}
-
-function element(localName, children = [], textContent = "") {
-  return {
-    localName, children, textContent,
-    setAttributeNS() {},
-    appendChild(child) { this.children.push(child); },
-  };
-}
-
-function trainingFixture() {
+function trainingFixture(t) {
   const documents = new Map([[signed.documentId, { ...signed }]]);
   const pending = new Map();
   const storage = new Map();
-  const pages = new Map();
   const events = [];
   let grid = [];
   let nextDocument = 701;
   let nextPending = 201;
   let timestamp = "tab-1";
+  let activeTab;
   const fixture = { documents, pending, storage, events };
 
-  function page(metadata = {}, { documents: listed = [], document: draft, pagination = "" } = {}) {
-    const token = `page-${pages.size}`;
-    pages.set(token, {
-      body: { textContent: "" },
-      querySelector(selector) {
-        if (selector.includes("_Hidden_ClientId")) return { value: clientId };
-        if (!selector.includes("_HiddenFieldPageResponse")) return null;
-        return { value: `##STARTPAGERESPONSEVALUE##${JSON.stringify(metadata)}##ENDPAGERESPONSEVALUE##` };
-      },
-      getElementById: () => ({
-        querySelectorAll: () => listed.map(row => ({
-          title: "Diagnosis Document",
-          closest: () => cells([null, null, null, row.status, row.version]),
-          getAttribute: () => `OpenDocument(0, 978, ${row.documentId}, 0)`,
-        })),
-      }),
-      querySelectorAll: () => (draft?.rows ?? []).map(row => cells([
-        null, null, null, null, row.icd10, null, null, null, null, row.type, row.severity,
-      ])),
-    });
-    const documentIdentity = draft ? String.raw`\u003cDocumentId\u003e${draft.documentId}\u003c/DocumentId\u003e` : "";
-    return `${token} ${pagination} ${documentIdentity}`;
-  }
-
   function tab() {
-    const browser = {
+    const browser = openTab(t, {
       ClientID: clientId,
       CurrentClientName: "Scratch Client",
       CurrentHistoryId: "2",
       globalBannerTabIndex: "0",
       ApplicationLoggedInUserID: "1",
-      location: new URL("https://example.com/AppleseedSmartcareTrain/BasePages/Application.aspx"),
-      URL, URLSearchParams, AbortSignal, Blob, TextEncoder, Uint8Array, crypto: webcrypto,
       navigator: { locks: { request: async (_name, _options, callback) => callback({}) } },
       localStorage: {
         getItem: key => storage.get(key) ?? null,
@@ -91,37 +51,6 @@ function trainingFixture() {
           fixture.afterRecord?.(JSON.parse(value));
         },
         removeItem: key => storage.delete(key),
-      },
-      document: {
-        querySelector: selector => ({ value: selector === "#BrowserWindowTimeStamp" ? timestamp : "history" }),
-        implementation: {
-          createDocument: (_namespace, name) => ({ documentElement: element(name), createElement: element }),
-        },
-      },
-      DOMParser: class {
-        parseFromString(data, mediaType) {
-          if (mediaType === "application/xml") {
-            const author = element("AuthorId", [], "1");
-            return {
-              documentElement: Object.assign(element("DataSetDocumentMaster", [element("Documents", [author])]), {
-                querySelector: () => author,
-                querySelectorAll: () => [],
-              }),
-            };
-          }
-          if (data.startsWith("pending:")) {
-            const items = JSON.parse(data.slice("pending:".length));
-            return {
-              querySelectorAll: () => items.map(item => ({
-                getAttribute: () => `OpenUnsavedChangesDocument(0, ${item.screen}, unescape('Diagnosis'), 0, unescape(''), ${item.client}, ${item.client}, ${item.documentId}, unescape(''), 0, ${item.id}, 0)`,
-              })),
-            };
-          }
-          return pages.get(data.split(" ")[0]) ?? { body: { textContent: data }, querySelector: () => null };
-        }
-      },
-      XMLSerializer: class {
-        serializeToString(xml) { return JSON.stringify(xml.documentElement.children[0].children); }
       },
       async fetch(url, { body }) {
         const action = body.get("action");
@@ -140,33 +69,30 @@ function trainingFixture() {
             break;
           case "List.aspx":
           case "FilterListPageData":
-            data = page({ ClientId: clientId }, {
-              documents: [...documents.values()].filter(row => row.documentId !== fixture.omittedDocumentId),
-              pagination: fixture.incompleteList ? "" : "dxo.pageCount=1; dxo.pageIndex=0;",
-            });
+            data = documentGrid([...documents.values()].filter(row => row.documentId !== fixture.omittedDocumentId)) +
+              metadata({ ClientId: clientId }) + (fixture.incompleteList ? "" : "<script>dxo.pageCount=1; dxo.pageIndex=0;</script>");
             break;
           case "editor": {
             const draft = documents.get(documentId);
-            data = page({ ObjectDocumentInformation: {
-              DocumentId: draft.documentId, CurrentVersionStatusName: draft.status,
-            } }, { document: draft });
+            data = editor({ ...draft, diagnoses: draft.rows }, clientId);
             break;
           }
           case "GetUnsavedChangesList": {
             const listed = [...pending.values()].filter(item => item.id !== fixture.omittedPendingId);
-            data = JSON.stringify({ UnsavedChangeId: 0, UnsavedChangeHTML: listed.length
-              ? `pending:${JSON.stringify(listed)}` : "" });
+            data = JSON.stringify({ UnsavedChangeId: 0, UnsavedChangeHTML: listed.map(item =>
+              pendingEntry({ ...item, clientId: item.client })).join("") });
             break;
           }
           case "new":
             grid = [];
-            data = page({ ClientId: clientId, ObjectDocumentInformation: { DocumentId: 0, Author: "Operator" },
-              PageDataSetXml: "<DataSetDocumentMaster />" });
+            data = metadata({ ClientId: clientId, ObjectDocumentInformation: { DocumentId: 0, Author: "Operator" },
+              PageDataSetXml: "<DataSetDocumentMaster><Documents><AuthorId>1</AuthorId></Documents></DataSetDocumentMaster>" });
             break;
           case "InsertCustomGrid": {
-            const fields = Object.fromEntries(JSON.parse(body.get("xmlstring")).map(field => [field.localName, field.textContent]));
-            grid.push({ icd10: fields.ICD10Code, type: fields.DiagnosisTypeText, severity: fields.SeverityText });
-            data = page() + " " + fields.ICD10Code;
+            const { icd10, type, severity, order } = parseDiagnosisRow(browser, body);
+            assert.equal(order, grid.length + 1);
+            grid.push({ icd10, type, severity });
+            data = metadata({ ErrorInfo: "" }) + `<div>${icd10}</div>`;
             break;
           }
           case "Autosave": {
@@ -185,7 +111,7 @@ function trainingFixture() {
             pending.delete(pendingId);
             const id = fixture.rejectBeforeSave ? "0" : String(nextDocument++);
             if (id !== "0") documents.set(id, { documentId: id, status: "In Progress", version: "1", rows });
-            data = page({
+            data = metadata({
               ClientId: clientId, ObjectDocumentInformation: { DocumentId: id, CurrentVersionStatusName: id === "0" ? "New" : "In Progress" },
               ValidationInfoHTML: fixture.validationError ?? "", WarningInfoHTML: "", ErrorInfo: "", ErrorHTML: "",
             });
@@ -193,7 +119,7 @@ function trainingFixture() {
           }
           case "deletedocument":
             documents.delete(parameters.get("documentId"));
-            data = page();
+            data = metadata({});
             break;
           default:
             assert.fail(`Unexpected SmartCare operation: ${operation}`);
@@ -201,16 +127,16 @@ function trainingFixture() {
         fixture.afterResponse?.(operation, browser);
         return { url: url.href, status: 200, ok: true, text: async () => data };
       },
-    };
-    for (const script of ["readback", "preflight", "file"]) {
-      const source = readFileSync(join(__dirname, "../dist", `smartcare-${script}.js`), "utf8");
-      runInNewContext(source, browser);
-    }
+    }, timestamp);
+    activeTab = browser;
     return browser;
   }
 
   fixture.tab = tab;
-  fixture.replaceSession = () => { timestamp += "-replacement"; };
+  fixture.replaceSession = () => {
+    timestamp += "-replacement";
+    activeTab.document.querySelector("#BrowserWindowTimeStamp").value = timestamp;
+  };
   return fixture;
 }
 
@@ -224,8 +150,8 @@ async function leaveRecordedSave(fixture) {
   delete fixture.afterRecord;
 }
 
-test("an unconfirmed final save preserves the draft on identical and corrected retries", async () => {
-  const fixture = trainingFixture();
+test("an unconfirmed final save preserves the draft on identical and corrected retries", async t => {
+  const fixture = trainingFixture(t);
   fixture.afterResponse = operation => {
     if (operation === "update") throw new TypeError("Failed to fetch");
   };
@@ -275,8 +201,8 @@ test("an unconfirmed final save preserves the draft on identical and corrected r
   assert.deepEqual(operationsAfterSave.filter(operation => writes.includes(operation)), []);
 });
 
-test("retry preserves the saved draft if clinician pending work appears during its readback", async () => {
-  const fixture = trainingFixture();
+test("retry preserves the saved draft if clinician pending work appears during its readback", async t => {
+  const fixture = trainingFixture(t);
   await leaveRecordedSave(fixture);
   fixture.afterResponse = operation => {
     if (operation === "editor") {
@@ -295,8 +221,8 @@ test("retry preserves the saved draft if clinician pending work appears during i
   assert.equal(fixture.events.includes("deletedocument"), false);
 });
 
-test("an authentication failure during saved-draft readback leaves the attempt available to retry", async () => {
-  const fixture = trainingFixture();
+test("an authentication failure during saved-draft readback leaves the attempt available to retry", async t => {
+  const fixture = trainingFixture(t);
   fixture.beforeResponse = operation => {
     if (operation === "editor") {
       delete fixture.beforeResponse;
@@ -316,8 +242,8 @@ test("an authentication failure during saved-draft readback leaves the attempt a
   assert.equal(fixture.events.includes("deletedocument"), false);
 });
 
-test("an incomplete readback preserves a validated save for independent verification on retry", async () => {
-  const fixture = trainingFixture();
+test("an incomplete readback preserves a validated save for independent verification on retry", async t => {
+  const fixture = trainingFixture(t);
   fixture.beforeResponse = operation => {
     if (operation === "editor") {
       delete fixture.beforeResponse;
@@ -337,8 +263,8 @@ test("an incomplete readback preserves a validated save for independent verifica
   assert.deepEqual(Array.from(listed.documents, row => row.documentId), ["600", "701"]);
 });
 
-test("a corrected retry preserves a saved draft whose version advanced with the same rows", async () => {
-  const fixture = trainingFixture();
+test("a corrected retry preserves a saved draft whose version advanced with the same rows", async t => {
+  const fixture = trainingFixture(t);
   await leaveRecordedSave(fixture);
   fixture.documents.get("701").version = "2";
 
@@ -352,8 +278,31 @@ test("a corrected retry preserves a saved draft whose version advanced with the 
   assert.equal(fixture.events.includes("deletedocument"), false);
 });
 
-test("a retry does not restore a draft if the signed-in operator changes during preflight", async () => {
-  const fixture = trainingFixture();
+test("a corrected retry preserves a draft whose version advances between the Documents list and editor read", async t => {
+  const fixture = trainingFixture(t);
+  await leaveRecordedSave(fixture);
+  const journal = [...fixture.storage];
+  fixture.beforeResponse = operation => {
+    if (operation === "editor") {
+      fixture.documents.get("701").version = "2";
+      delete fixture.beforeResponse;
+    }
+  };
+  const browser = fixture.tab();
+
+  const result = await browser.smartCareFile(diagnosisFile(corrected));
+
+  assert.equal(result.status, "recovery_required");
+  assert.match(result.reason, /version changed/);
+  assert.deepEqual([...fixture.storage], journal);
+  assert.equal(fixture.events.includes("deletedocument"), false);
+  const stored = await browser.smartCareReadback({ clientId, documentId: "701", diagnoses, allDates: true });
+  assert.equal(stored.status, "verified");
+  assert.equal(stored.document.version, "2");
+});
+
+test("a retry does not restore a draft if the signed-in operator changes during preflight", async t => {
+  const fixture = trainingFixture(t);
   await leaveRecordedSave(fixture);
   const browser = fixture.tab();
   browser.ApplicationLoggedInUserID = "2";
@@ -370,14 +319,13 @@ test("a retry does not restore a draft if the signed-in operator changes during 
   assert.equal(fixture.storage.size, 1);
 });
 
-for (const boundary of ["before the first write", "after a grid insert", "after recording autosave", "after recording the save"]) {
-  test(`a corrected retry files only the requested rows after interruption ${boundary}`, async () => {
-    const fixture = trainingFixture();
+for (const boundary of ["before the first write", "after a grid insert", "after recording the save"]) {
+  test(`a corrected retry files only the requested rows after interruption ${boundary}`, async t => {
+    const fixture = trainingFixture(t);
     const browser = fixture.tab();
     let interrupted = false;
     fixture.afterRecord = attempt => {
       if (boundary === "before the first write" ||
-          (boundary === "after recording autosave" && attempt.pendingId) ||
           (boundary === "after recording the save" && attempt.documentId)) {
         fixture.replaceSession();
         interrupted = true;
@@ -399,7 +347,7 @@ for (const boundary of ["before the first write", "after a grid insert", "after 
     assert.equal(first.status, "recovery_required");
     assert.equal(fixture.storage.size, 1);
     assert.equal(fixture.events.includes("new"), boundary !== "before the first write");
-    assert.equal(fixture.pending.size, boundary === "after recording autosave" ? 1 : 0);
+    assert.equal(fixture.pending.size, 0);
     assert.equal(fixture.documents.size, boundary === "after recording the save" ? 2 : 1);
     delete fixture.afterRecord;
     delete fixture.afterResponse;
@@ -421,9 +369,37 @@ for (const boundary of ["before the first write", "after a grid insert", "after 
   });
 }
 
+for (const changed of [false, true]) {
+  test(`a corrected retry preserves a recorded autosave ${changed ? "edited under the same ID" : "with identity-only evidence"}`, async t => {
+    const fixture = trainingFixture(t);
+    fixture.afterRecord = attempt => {
+      if (attempt.pendingId) fixture.replaceSession();
+    };
+    const first = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+    assert.equal(first.status, "recovery_required");
+    delete fixture.afterRecord;
+    if (changed) fixture.pending.get("201").rows[0].severity = "High";
+    const pending = structuredClone([...fixture.pending]);
+    const journal = [...fixture.storage];
+    const events = fixture.events.length;
+    const browser = fixture.tab();
+
+    const result = await browser.smartCareFile(diagnosisFile(corrected));
+
+    assert.equal(result.status, "recovery_required");
+    assert.match(result.reason, /pending item 201.*contents or version/);
+    assert.deepEqual([...fixture.pending], pending);
+    assert.deepEqual([...fixture.storage], journal);
+    assert.equal(fixture.events.slice(events).some(operation =>
+      ["deletedocument", "DeleteUnsavedChangesById", "new", "update"].includes(operation)), false);
+    const listed = await browser.smartCareReadback({ clientId, allDates: true });
+    assert.deepEqual(structuredClone(listed.documents), [signed]);
+  });
+}
+
 for (const change of ["edited rows", "signed", "incomplete draft readback", "incomplete Documents list", "unrelated pending edit"]) {
-  test(`a corrected retry preserves the chart when recovery encounters ${change}`, async () => {
-    const fixture = trainingFixture();
+  test(`a corrected retry preserves the chart when recovery encounters ${change}`, async t => {
+    const fixture = trainingFixture(t);
     await leaveRecordedSave(fixture);
     const draft = fixture.documents.get("701");
     if (change === "edited rows") draft.rows[0].severity = "High";
@@ -467,8 +443,8 @@ for (const change of ["edited rows", "signed", "incomplete draft readback", "inc
   });
 }
 
-test("failed validation rolls back the new draft and independently checks both starting lists", async () => {
-  const fixture = trainingFixture();
+test("failed validation rolls back the new draft and independently checks both starting lists", async t => {
+  const fixture = trainingFixture(t);
   fixture.validationError = "The scratch diagnosis failed validation.";
   const browser = fixture.tab();
 
@@ -487,8 +463,8 @@ test("failed validation rolls back the new draft and independently checks both s
   assert.equal(fixture.storage.size, 0);
 });
 
-test("a retry stops when the recorded draft is missing from the Documents list", async () => {
-  const fixture = trainingFixture();
+test("a retry stops when the recorded draft is missing from the Documents list", async t => {
+  const fixture = trainingFixture(t);
   await leaveRecordedSave(fixture);
   fixture.omittedDocumentId = "701";
   const browser = fixture.tab();
@@ -505,8 +481,8 @@ test("a retry stops when the recorded draft is missing from the Documents list",
   assert.deepEqual(Array.from(listed.documents, row => row.documentId), ["600", "701"]);
 });
 
-test("a corrected retry preserves a pending draft after the autosave response is lost", async () => {
-  const fixture = trainingFixture();
+test("a corrected retry preserves a pending draft after the autosave response is lost", async t => {
+  const fixture = trainingFixture(t);
   fixture.afterResponse = operation => {
     if (operation === "Autosave") throw new TypeError("The autosave response was lost.");
   };
@@ -546,8 +522,8 @@ test("a corrected retry preserves a pending draft after the autosave response is
   assert.deepEqual(structuredClone(listed.documents), [signed]);
 });
 
-test("a corrected retry stops when the recorded autosave is missing from Unsaved Changes", async () => {
-  const fixture = trainingFixture();
+test("a corrected retry stops when the recorded autosave is missing from Unsaved Changes", async t => {
+  const fixture = trainingFixture(t);
   fixture.afterRecord = attempt => {
     if (attempt.pendingId) fixture.replaceSession();
   };
@@ -566,8 +542,8 @@ test("a corrected retry stops when the recorded autosave is missing from Unsaved
   assert.deepEqual(structuredClone(listed.documents), [signed]);
 });
 
-test("an explicit validation rejection with no saved draft or remaining autosave confirms the starting state", async () => {
-  const fixture = trainingFixture();
+test("an explicit validation rejection with no saved draft or remaining autosave confirms the starting state", async t => {
+  const fixture = trainingFixture(t);
   fixture.rejectBeforeSave = true;
   fixture.validationError = "Validation rejected the new draft.";
   const browser = fixture.tab();
@@ -582,8 +558,8 @@ test("an explicit validation rejection with no saved draft or remaining autosave
   assert.equal(fixture.storage.size, 0);
 });
 
-test("a retry can finish restoration after the session drops during deletion of a recorded draft", async () => {
-  const fixture = trainingFixture();
+test("a retry can finish restoration after the session drops during deletion of a recorded draft", async t => {
+  const fixture = trainingFixture(t);
   await leaveRecordedSave(fixture);
   fixture.afterResponse = operation => {
     if (operation === "deletedocument") fixture.replaceSession();

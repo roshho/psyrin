@@ -3,7 +3,6 @@ type SmartCareFilingResult = SmartCarePreflightResult
   | { status: "filing_failed" | "recovery_required"; clientId: string; documentId?: string; reason: string };
 
 declare var smartCareFile: (file?: Blob) => Promise<SmartCareFilingResult>;
-declare var ApplicationLoggedInUserID: number | string | undefined;
 
 (() => {
   const documentPath = "BasePages/Documents.aspx";
@@ -12,8 +11,6 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
   const documentNamespace = "http://tempuri.org/DataSetDocumentMaster.xsd";
   const schemaInstance = "http://www.w3.org/2001/XMLSchema-instance";
   const initialDocumentVersion = "1";
-  const types = new Map([["Primary", 140], ["Additional", 142], ["Provisional", 141]]);
-  const severities = new Map([["Low", 150], ["Medium", 151], ["High", 152]]);
 
   type Attempt = {
     baseline: string;
@@ -28,22 +25,11 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     finished?: boolean;
   };
 
-  class ContextChanged extends Error {}
-
-  function filingContext() {
-    return {
-      timestamp: document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value,
-      historyId: String(globalThis.CurrentHistoryId ?? ""),
-      bannerTab: String(globalThis.globalBannerTabIndex ?? ""),
-      operator: String(globalThis.ApplicationLoggedInUserID ?? ""),
-    };
-  }
-
   globalThis.smartCareFile = async function smartCareFile(file) {
-    if (typeof globalThis.smartCarePrepare !== "function") {
+    if (typeof globalThis.smartCarePrepare !== "function" || typeof globalThis.smartCareReadback !== "function") {
       return { status: "preflight_failed", reason: "Load the SmartCare readback and preflight scripts before the filing script." };
     }
-    const context = filingContext();
+    const context = smartCareContext();
     const input = await smartCarePrepare(file);
     if (input.status !== "prepared") return input;
     try {
@@ -53,12 +39,12 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
         return fileOnChart(input, context);
       });
     } catch (error) {
-      if (error instanceof ContextChanged) return { status: "session_unavailable", clientId: input.clientId, reason: error.message };
+      if (error instanceof SmartCareContextError) return { status: error.status, clientId: input.clientId, reason: error.message };
       return { status: "preflight_failed", reason: error instanceof Error ? error.message : "The filing could not start." };
     }
   };
 
-  async function fileOnChart(input: SmartCarePreparedInput, context: ReturnType<typeof filingContext>): Promise<SmartCareFilingResult> {
+  async function fileOnChart(input: SmartCarePreparedInput, context: ReturnType<typeof smartCareContext>): Promise<SmartCareFilingResult> {
     const { clientId, diagnoses, mappings } = input;
     const { timestamp, historyId, bannerTab, operator } = context;
     const key = `psyrin:filing:v1:${operator}:${clientId}`;
@@ -66,30 +52,16 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     const inputHash = await hashRows(diagnoses);
 
     function assertContext() {
-      const current = filingContext();
-      if (!timestamp || !/^\d+$/.test(operator) || !/^\d+$/.test(historyId) || !/^\d+$/.test(bannerTab) ||
-          String(globalThis.ClientID) !== clientId || current.historyId !== historyId || current.bannerTab !== bannerTab ||
-          current.operator !== operator || current.timestamp !== timestamp) {
-        throw new ContextChanged("The SmartCare session, chart, or active page changed.");
+      assertSmartCareContext(context, clientId, "filing");
+      if (!/^\d+$/.test(operator) || !/^\d+$/.test(historyId) || !/^\d+$/.test(bannerTab)) {
+        throw new SmartCareContextError("session_unavailable", "SmartCare did not identify the operator or active page.");
       }
     }
 
-    async function post(path: string, query: Record<string, string>, body: Record<string, string> = {}) {
-      assertContext();
+    function post(path: string, query: Record<string, string>, body: Record<string, string> = {}) {
       const url = new URL(path, base);
       url.search = new URLSearchParams(query).toString();
-      const response = await fetch(url, {
-        method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" },
-        body: new URLSearchParams(body), signal: AbortSignal.timeout(15000),
-      });
-      const html = await response.text();
-      assertContext();
-      if (response.redirected || response.status === 401 || response.status === 403 ||
-          /there may be another session that is active/i.test(html) || (/Enter Username/.test(html) && /Enter Password/.test(html))) {
-        throw new ContextChanged("SmartCare returned a sign-in or active-session warning.");
-      }
-      if (!response.ok) throw new Error(`SmartCare returned HTTP ${response.status}.`);
-      return html;
+      return smartCarePost(url, body, assertContext);
     }
 
     async function readOnChart(documentId?: string) {
@@ -97,7 +69,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       const result = await smartCareReadback({ clientId, documentId, allDates: true });
       assertContext();
       if (result.status === "session_unavailable" || result.status === "wrong_client") {
-        throw new ContextChanged(result.reason);
+        throw new SmartCareContextError(result.status, result.reason);
       }
       return result;
     }
@@ -142,9 +114,20 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       return read.document;
     }
 
+    async function verifyCompletedFiling(attempt: Attempt) {
+      const verified = await verifyOwnedDraft(attempt);
+      if ((await getPending()).length) throw new Error("SmartCare has unresolved pending work.");
+      const active = (await listDocuments()).filter(row => row.status === "In Progress");
+      if (active.length !== 1 || active[0].documentId !== verified.documentId || active[0].version !== verified.version) {
+        const found = active.map(row => `${row.documentId} (version ${row.version})`).join(", ") || "none";
+        throw new Error(`Expected one In Progress Diagnosis Document (${verified.documentId}, version ${verified.version}). Found ${found}.`);
+      }
+      return verified;
+    }
+
     type PendingItem = Awaited<ReturnType<typeof getPending>>[number];
 
-    function isOwnedPending(item: PendingItem, attempt: Attempt) {
+    function matchesPendingIdentity(item: PendingItem, attempt: Attempt) {
       return item.id === attempt.pendingId && item.screen === "978" && item.client === clientId &&
         item.selectedClient === clientId && item.documentId === "0" && !attempt.documentId;
     }
@@ -168,20 +151,18 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       if (owned) await verifyOwnedDraft(attempt);
       const pending = await getPending();
       const item = pending[0];
-      if (item && (pending.length !== 1 || !isOwnedPending(item, attempt))) {
+      if (item) {
+        if (pending.length === 1 && matchesPendingIdentity(item, attempt)) {
+          throw new Error(`Unsaved Changes identifies pending item ${item.id}, but its contents or version could not be confirmed. Review the item before discarding it.`);
+        }
         throw new Error("The pending work cannot be attributed safely to this filing.");
       }
-      if (!item && attempt.pendingId && !attempt.documentId && !attempt.restoring && !attempt.saveRejected) {
+      if (attempt.pendingId && !attempt.documentId && !attempt.restoring && !attempt.saveRejected) {
         throw new Error("The recorded autosave is missing from Unsaved Changes.");
       }
-      if (item || owned) {
+      if (owned) {
         attempt.restoring = true;
         writeAttempt(attempt);
-      }
-      if (item) {
-        await post(pendingPath, { FunctionName: "DeleteUnsavedChangesById" }, { UnsavedChangeId: item.id });
-      }
-      if (owned) {
         await post(documentPath, documentQuery, {
           action: "deletedocument", ajaxRequest: "true", historyId,
           requestParametersValues: `documentId=${owned.documentId}^UnsavedChangeId=0^DocumentNavigationId=0^DocumentNavigationName=Diagnosis Document`,
@@ -203,7 +184,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
           await verifyOwnedDraft(prior);
           if ((await getPending()).length) reason = "SmartCare has unresolved pending work.";
         } catch (error) {
-          if (error instanceof ContextChanged) throw error;
+          if (error instanceof SmartCareContextError) throw error;
           reason = error instanceof Error ? error.message : "The saved filing or Unsaved Changes could not be confirmed.";
         }
         return {
@@ -212,8 +193,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       }
       try {
         if (prior.validationPassed && prior.documentId && !prior.restoring && prior.inputHash === inputHash) {
-          const verified = await verifyOwnedDraft(prior);
-          if ((await getPending()).length) throw new Error("SmartCare has unresolved pending work.");
+          const verified = await verifyCompletedFiling(prior);
           writeAttempt({ ...prior, documentVersion: verified.version, finished: true });
           return { status: "already_filed", clientId, documentId: prior.documentId };
         }
@@ -298,7 +278,7 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
       }
       if (!attempt.pendingId || staged.Error || staged.DSXmlMergeError) throw new Error("SmartCare did not confirm the pending draft.");
       const pending = await getPending();
-      if (pending.length !== 1 || !isOwnedPending(pending[0], attempt)) {
+      if (pending.length !== 1 || !matchesPendingIdentity(pending[0], attempt)) {
         throw new Error("The staged draft could not be confirmed in the pending list.");
       }
 
@@ -339,12 +319,11 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
         throw new Error(detail ? `SmartCare did not establish successful unsigned validation. ${detail}` :
           "SmartCare did not establish successful unsigned validation.");
       }
-      const verified = await verifyOwnedDraft(attempt);
-      if ((await getPending()).length) throw new Error("The saved filing left pending work behind.");
+      const verified = await verifyCompletedFiling(attempt);
       writeAttempt({ ...attempt, documentVersion: verified.version, finished: true });
       return { status: "filed", clientId, documentId: attempt.documentId };
     } catch (error) {
-      if (error instanceof ContextChanged || attempt.validationPassed) return recoveryResult(attempt, error);
+      if (error instanceof SmartCareContextError || attempt.validationPassed) return recoveryResult(attempt, error);
       try {
         await restore(attempt);
         return { status: "filing_failed", clientId, reason: error instanceof Error ? error.message : "The filing failed and the starting state was restored." };
@@ -390,8 +369,8 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     const fields = {
       ICD10Code: row.icd10, ICD9Code: null, ICD10CodeId: mapping.ICD10CodeId, SNOMEDCODE: mapping.SNOMEDCTCode,
       SNOMEDCTCodeId: mapping.SNOMEDCTCodeId, SNOMEDCTDescription: mapping.SNOMEDCTDescription, DSMDescription: mapping.DSMDescription,
-      RuleOut: "N", RuleOutText: null, DiagnosisType: types.get(row.type), Specifier: null,
-      Severity: severities.get(row.severity ?? ""), Source: null, Remission: null, DiagnosisOrder: order, Billable: mapping.Billable,
+      RuleOut: "N", RuleOutText: null, DiagnosisType: smartCareDiagnosisTypes.get(row.type), Specifier: null,
+      Severity: smartCareDiagnosisSeverities.get(row.severity ?? ""), Source: null, Remission: null, DiagnosisOrder: order, Billable: mapping.Billable,
       Comments: null, PushToClientClinicalProblem: "N", ProgramId: -1, SUD: "N", DocumentDiagnosisCodeId: null,
       DocumentVersionId: -1, DiagnosisTypeText: row.type, SeverityText: row.severity || null, RemissionText: null, ProgramIdText: " ",
     };

@@ -32,7 +32,54 @@ declare var CurrentClientName: string | undefined;
 declare var ClientID: number | string | undefined;
 declare var CurrentHistoryId: number | string | undefined;
 declare var globalBannerTabIndex: number | string | undefined;
+declare var ApplicationLoggedInUserID: number | string | undefined;
 declare var smartCareReadback: (input?: SmartCareReadbackInput | null) => Promise<SmartCareReadbackResult>;
+
+var SmartCareContextError = class extends Error {
+  constructor(readonly status: "session_unavailable" | "wrong_client", reason: string) {
+    super(reason);
+  }
+};
+
+function smartCareContext() {
+  return {
+    timestamp: document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value,
+    historyId: String(globalThis.CurrentHistoryId ?? ""),
+    bannerTab: String(globalThis.globalBannerTabIndex ?? ""),
+    operator: String(globalThis.ApplicationLoggedInUserID ?? ""),
+    clientName: globalThis.CurrentClientName,
+  };
+}
+
+function assertSmartCareContext(context: ReturnType<typeof smartCareContext>, clientId: string, activity: string) {
+  const current = smartCareContext();
+  if (!context.timestamp || current.timestamp !== context.timestamp || current.operator !== context.operator ||
+      !location.pathname.endsWith("/AppleseedSmartcareTrain/BasePages/Application.aspx")) {
+    throw new SmartCareContextError("session_unavailable", `The SmartCare browser session changed during ${activity}.`);
+  }
+  if (String(globalThis.ClientID) !== clientId || current.historyId !== context.historyId ||
+      current.bannerTab !== context.bannerTab || current.clientName !== context.clientName) {
+    throw new SmartCareContextError("wrong_client", `The open SmartCare chart changed during ${activity}.`);
+  }
+}
+
+async function smartCarePost(url: URL, body: Record<string, string>, assertContext: () => void) {
+  assertContext();
+  const response = await fetch(url, {
+    method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" },
+    body: new URLSearchParams(body), signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  assertContext();
+  const returnedUrl = new URL(response.url);
+  if (response.status === 401 || response.status === 403 || response.redirected ||
+      returnedUrl.origin !== url.origin || returnedUrl.pathname !== url.pathname ||
+      /there may be another session that is active/i.test(text) || (/Enter Username/i.test(text) && /Enter Password/i.test(text))) {
+    throw new SmartCareContextError("session_unavailable", "SmartCare returned a sign-in or active-session warning.");
+  }
+  if (!response.ok) throw new Error(`SmartCare returned HTTP ${response.status}.`);
+  return text;
+}
 
 // Compile with npm run build, then paste dist/smartcare-readback.js into the training app console.
 globalThis.smartCareReadback = async function smartCareReadback(input) {
@@ -51,12 +98,10 @@ globalThis.smartCareReadback = async function smartCareReadback(input) {
   }
 
   const history = document.querySelector<HTMLInputElement>("#ctl00_hiddenFieldHistoryXML");
-  const timestamp = document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value;
-  const clientName = globalThis.CurrentClientName;
-  const historyId = globalThis.CurrentHistoryId;
-  const bannerTab = globalThis.globalBannerTabIndex;
+  const context = smartCareContext();
+  const { timestamp, clientName, historyId, bannerTab } = context;
   if (!location.pathname.endsWith("/AppleseedSmartcareTrain/BasePages/Application.aspx") ||
-      !history?.value || !timestamp || !historyId || bannerTab == null) {
+      !history?.value || !timestamp || !historyId || historyId === "0" || !bannerTab) {
     return { status: "session_unavailable", reason: "Open the signed-in SmartCare training app." };
   }
   if (String(globalThis.ClientID) !== id || typeof clientName !== "string" || !clientName || clientName.includes("^")) {
@@ -67,51 +112,18 @@ globalThis.smartCareReadback = async function smartCareReadback(input) {
     action: "",
     ajaxRequest: "true",
     TabIndex: "0",
-    historyId: String(historyId),
+    historyId,
     containerChanged: "true",
     hiddenFieldApplicationHistoryXML: history.value,
-    CurrentBannerTabIndex: String(bannerTab),
+    CurrentBannerTabIndex: bannerTab,
   };
   const chart = `clientId=${id}^clientName=${clientName}`;
 
-  class ReadbackContextError extends Error {
-    constructor(readonly status: "session_unavailable" | "wrong_client", reason: string) {
-      super(reason);
-    }
-  }
-
-  function assertContext() {
-    if (document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value !== timestamp) {
-      throw new ReadbackContextError("session_unavailable", "The SmartCare browser session changed during readback.");
-    }
-    if (String(globalThis.ClientID) !== id || globalThis.CurrentHistoryId !== historyId) {
-      throw new ReadbackContextError("wrong_client", "The open SmartCare chart changed during readback.");
-    }
-  }
-
   async function readScreen(path: string, query: Record<string, string>, parameters: Record<string, string>) {
-    assertContext();
     const url = new URL(path, location.href);
     url.search = new URLSearchParams(query).toString();
-    const response = await fetch(url, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-      body: new URLSearchParams({ ...common, ...parameters }),
-      signal: AbortSignal.timeout(15000),
-    });
-    const html = await response.text();
-    assertContext();
+    const html = await smartCarePost(url, { ...common, ...parameters }, () => assertSmartCareContext(context, id, "readback"));
     const page = new DOMParser().parseFromString(html, "text/html");
-    const returnedUrl = new URL(response.url);
-    const loginFields = page.querySelector('input[placeholder="Enter Username"]') &&
-      page.querySelector('input[type="password"][placeholder="Enter Password"]');
-    if (response.status === 401 || response.status === 403 || returnedUrl.origin !== url.origin ||
-        returnedUrl.pathname !== url.pathname || loginFields ||
-        /there may be another session that is active/i.test(page.body.textContent)) {
-      throw new ReadbackContextError("session_unavailable", "SmartCare returned a sign-in or active-session warning.");
-    }
-    if (!response.ok) throw new Error(`SmartCare returned HTTP ${response.status}.`);
     return { html, page };
   }
 
@@ -131,17 +143,22 @@ globalThis.smartCareReadback = async function smartCareReadback(input) {
   function listDocuments(page: Document): SmartCareDocument[] {
     const grid = page.getElementById("GridViewDocumentListRadGrid");
     if (!grid) throw new Error("SmartCare did not return the Documents grid.");
-    return [...grid.querySelectorAll<HTMLSpanElement>("span.GridLinks[title]")]
-      .filter(link => link.title.trim() === "Diagnosis Document")
-      .map(link => {
-        const row = link.closest("tr");
-        const documentId = link.getAttribute("onclick")?.match(/,\s*978,\s*(\d+),/)?.[1];
-        if (!documentId || !row) throw new Error("SmartCare returned an unrecognized Diagnosis Document link.");
-        const status = cellText(row, 3);
-        const version = cellText(row, 4);
-        if (!status || !version) throw new Error("SmartCare did not return the Diagnosis Document status or version.");
-        return { documentId, status, version };
-      });
+    const documents: SmartCareDocument[] = [];
+    for (const link of grid.querySelectorAll<HTMLElement>(".GridLinks, [onclick]")) {
+      const handler = link.getAttribute("onclick") ?? "";
+      const diagnosisScreen = /,\s*978\s*,/.test(handler);
+      if (!diagnosisScreen && link.title.trim() !== "Diagnosis Document" &&
+          link.textContent?.trim() !== "Diagnosis Document") continue;
+
+      const row = link.closest("tr");
+      const documentId = handler.match(/,\s*978\s*,\s*([1-9]\d*)\s*,/)?.[1];
+      if (!documentId || !row) throw new Error("SmartCare returned an unrecognized Diagnosis Document link.");
+      const status = cellText(row, 3);
+      const version = cellText(row, 4);
+      if (!status || !version) throw new Error("SmartCare did not return the Diagnosis Document status or version.");
+      documents.push({ documentId, status, version });
+    }
+    return documents;
   }
 
   async function listAllDates(): Promise<SmartCareDocument[]> {
@@ -173,13 +190,17 @@ globalThis.smartCareReadback = async function smartCareReadback(input) {
     return [...documents.values()];
   }
 
-  try {
+  async function readDocuments() {
     const list = await readScreen("List.aspx", { isPopUp: "null", scId: "5", isExternalURL: "false" }, {
       UCName: "",
       VerboseData: "",
       requestParametersValues: `DocumentNavigationName=Documents^${chart}`,
     });
-    const documents = allDates ? await listAllDates() : listDocuments(list.page);
+    return allDates ? listAllDates() : listDocuments(list.page);
+  }
+
+  try {
+    const documents = await readDocuments();
     if (!targetDocument) return { status: "listed", clientId: id, documents };
 
     const entry = documents.find(item => item.documentId === targetDocument);
@@ -207,7 +228,12 @@ globalThis.smartCareReadback = async function smartCareReadback(input) {
         type: cellText(row, 9),
         severity: cellText(row, 10),
       }));
-    const readback = { clientId: id, document: entry, diagnoses: rows };
+    // The editor confirms identity, status and rows. Confirm the version against a fresh Documents list.
+    const confirmed = (await readDocuments()).find(item => item.documentId === targetDocument);
+    if (!confirmed || confirmed.status !== entry.status || confirmed.version !== entry.version) {
+      throw new Error("The Diagnosis Document status or version changed between the Documents list and editor reads.");
+    }
+    const readback = { clientId: id, document: confirmed, diagnoses: rows };
     if (!diagnoses) return { status: "read", ...readback };
 
     const match = rows.length === diagnoses.length && rows.every((actual, index) => {
@@ -218,7 +244,7 @@ globalThis.smartCareReadback = async function smartCareReadback(input) {
     return { status: match ? "verified" : "mismatch", ...readback };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    if (error instanceof ReadbackContextError) return { status: error.status, reason };
+    if (error instanceof SmartCareContextError) return { status: error.status, reason };
     return { status: "readback_failed", clientId: id, documentId: targetDocument, reason };
   }
 };
