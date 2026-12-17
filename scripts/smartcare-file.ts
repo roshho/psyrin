@@ -31,31 +31,34 @@ declare var ApplicationLoggedInUserID: number | string | undefined;
     if (typeof globalThis.smartCarePrepare !== "function") {
       return { status: "preflight_failed", reason: "Load the SmartCare readback and preflight scripts before the filing script." };
     }
+    const operator = String(globalThis.ApplicationLoggedInUserID ?? "");
     const input = await smartCarePrepare(file);
     if (input.status !== "prepared") return input;
     try {
       if (!navigator.locks) throw new Error("This browser cannot guard against concurrent filing attempts.");
       return await navigator.locks.request(`smartcare-filing:${input.clientId}`, { ifAvailable: true }, async lock => {
         if (!lock) return { status: "preflight_failed", reason: "Another filing is running for this chart in this browser." };
-        return fileOnChart(input);
+        if (!/^\d+$/.test(operator) || String(globalThis.ApplicationLoggedInUserID ?? "") !== operator) {
+          return { status: "session_unavailable", clientId: input.clientId, reason: "The SmartCare operator session could not be confirmed before filing." };
+        }
+        return fileOnChart(input, operator);
       });
     } catch (error) {
       return { status: "preflight_failed", reason: error instanceof Error ? error.message : "The filing could not start." };
     }
   };
 
-  async function fileOnChart(input: SmartCarePreparedInput): Promise<SmartCareFilingResult> {
+  async function fileOnChart(input: SmartCarePreparedInput, operator: string): Promise<SmartCareFilingResult> {
     const { clientId, diagnoses, mappings } = input;
     const timestamp = document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value;
     const historyId = String(globalThis.CurrentHistoryId ?? "");
     const bannerTab = String(globalThis.globalBannerTabIndex ?? "");
-    const operator = String(globalThis.ApplicationLoggedInUserID ?? "");
     const key = `psyrin:filing:v1:${operator}:${clientId}`;
     const base = new URL("../", location.href);
     const inputHash = await hashRows(diagnoses);
 
     function assertContext() {
-      if (!timestamp || !/^\d+$/.test(operator) || !/^\d+$/.test(historyId) || !/^\d+$/.test(bannerTab) ||
+      if (!timestamp || !/^\d+$/.test(historyId) || !/^\d+$/.test(bannerTab) ||
           String(globalThis.ClientID) !== clientId || String(globalThis.CurrentHistoryId) !== historyId ||
           String(globalThis.globalBannerTabIndex) !== bannerTab || String(globalThis.ApplicationLoggedInUserID) !== operator ||
           document.querySelector<HTMLInputElement>("#BrowserWindowTimeStamp")?.value !== timestamp) {
