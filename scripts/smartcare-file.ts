@@ -778,7 +778,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     return { _xmlns: documentNamespace, "_xmlns:xsi": schemaInstance };
   }
 
-  function diagnosisXml(row: SmartCareDiagnosisInput, mapping: SmartCareCatalogMapping, order: number) {
+  function diagnosisXml(row: SmartCareDiagnosisInput, mapping: SmartCareCatalogMapping, order: number, versionId = "-1") {
     const xml = document.implementation.createDocument(null, "MainDataSet");
     xml.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:xsi", schemaInstance);
     const diagnosis = xml.createElement("DocumentDiagnosisCodes");
@@ -788,7 +788,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       RuleOut: "N", RuleOutText: null, DiagnosisType: smartCareDiagnosisTypes.get(row.type), Specifier: null,
       Severity: smartCareDiagnosisSeverities.get(row.severity ?? ""), Source: null, Remission: null, DiagnosisOrder: order, Billable: mapping.Billable,
       Comments: null, PushToClientClinicalProblem: "N", ProgramId: -1, SUD: "N", DocumentDiagnosisCodeId: null,
-      DocumentVersionId: -1, DiagnosisTypeText: row.type, SeverityText: row.severity || null, RemissionText: null, ProgramIdText: " ",
+      DocumentVersionId: versionId, DiagnosisTypeText: row.type, SeverityText: row.severity || null, RemissionText: null, ProgramIdText: " ",
     };
     for (const [name, value] of Object.entries(fields)) {
       const element = xml.createElement(name);
