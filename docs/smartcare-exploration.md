@@ -45,7 +45,7 @@ The live fault harness admitted the three known starting drafts on scratch clien
 
 ## Next steps
 
-1. Find a durable SmartCare link between a new saved document and the consumed pending item. That evidence would allow automated correction when the initial final-save response is lost and the existing draft differs from the requested rows.
+1. Find a durable SmartCare link between a new saved document and the consumed pending item. Read-only inspection of the native scratch editor found saved document and version IDs, revision and audit timestamps, and the current Unsaved Changes state. It did not expose the consumed pending ID. The native version view starts from a version ID already obtained from the saved document, so it provides no independent link to the filing attempt. That link is needed before an automated correction can change a differing draft after a lost initial final-save response.
 2. Look for a server-side lock or conditional update that rejects stale writes on this screen. The script rechecks the revision and rows before writing, and an independent browser can still change the draft between requests.
 
 [Manual workflow and recovery](smartcare-manual-workflow.md) · [Filing tests](../tests/smartcare-filing.test.cjs) · [Record and session tests](../tests/smartcare-records.test.cjs) · [Recovery tests](../tests/smartcare-recovery.test.cjs)
