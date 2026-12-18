@@ -32,7 +32,7 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/codex_hook.py\"",
-            "timeout": 100,
+            "timeout": 140,
             "statusMessage": "Verifying material project changes"
           }
         ]

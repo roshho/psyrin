@@ -198,7 +198,7 @@ def stop_hook(payload, path):
     if not changed and not state.get("continued"):
         audit("Stop", "unchanged")
         return {}
-    problem = check("verify", timeout=85)
+    problem = check("verify", timeout=120)
     if not problem:
         audit("Stop", "verified")
         return {"systemMessage": "Dev-kit fast verification passed."}
