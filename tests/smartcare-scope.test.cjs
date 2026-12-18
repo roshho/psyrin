@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { createHash, randomUUID } = require("node:crypto");
 const { test } = require("node:test");
+const { redactionDetails } = require("./helpers/smartcare-redaction.cjs");
 const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documentGrid, metadata, editor, pendingEntry,
   filingScope, filingCheckpointKey } =
   require("./helpers/smartcare-browser.cjs");
@@ -8,6 +9,12 @@ const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documen
 const diagnoses = [{ icd10: "A01.0", type: "Primary" }];
 const input = { clientId: "4101", diagnoses };
 const file = new Blob([JSON.stringify(input)]);
+
+test("redaction checks still see leaked records when generated diagnostics contain the same digits", () => {
+  const diagnostics = { runRef: "89010000-0000-4000-8000-000000000000", elapsedMs: 6.8901 };
+  assert.doesNotMatch(redactionDetails(diagnostics), /8901/);
+  assert.match(redactionDetails({ ...diagnostics, reason: "Unexpected document 8901" }), /8901/);
+});
 
 test("SmartCare response HTML is parsed in a detached document without a browsing context", t => {
   const tab = openTab(t, {});
@@ -37,7 +44,7 @@ test("the shipped SmartCare scripts deny a signed-in-looking tab without deploym
     assert.equal(result.status, "scope_denied");
     assert.equal(result.reason, "SmartCare deployment scope is unverified.");
     assert.match(result.runRef, /^[0-9a-f-]{36}$/);
-    assert.doesNotMatch(JSON.stringify(result), /4101|A01\.0|Synthetic chart/);
+    assert.doesNotMatch(redactionDetails(result), /4101|A01\.0|Synthetic chart/);
   }
   assert.equal(requests, 0);
 });
@@ -101,7 +108,7 @@ test("a catalog response with an unexpected identifier never appears in the resu
   const result = await tab.smartCarePreflight(file);
 
   assert.equal(result.status, "preflight_failed");
-  assert.doesNotMatch(JSON.stringify(result), /some-chart|99999|unexpected/);
+  assert.doesNotMatch(redactionDetails(result), /some-chart|99999|unexpected/);
 });
 
 for (const [name, config, reason] of [
@@ -133,13 +140,13 @@ test("an unapproved operator and an unapproved open chart each dispatch zero req
   const { tab, requests } = catalogTab(t, { globals: { ApplicationLoggedInUserID: 82 } });
   const operator = await tab.smartCarePreflight(file);
   assert.equal(operator.reason, "SmartCare operator scope is unverified.");
-  assert.doesNotMatch(JSON.stringify(operator), /4101|A01\.0/);
+  assert.doesNotMatch(redactionDetails(operator), /4101|A01\.0/);
 
   tab.ApplicationLoggedInUserID = 81;
   tab.ClientID = 4102;
   const chart = await tab.smartCarePreflight(new Blob([JSON.stringify({ ...input, clientId: "4102" })]));
   assert.equal(chart.reason, "SmartCare chart scope is unverified.");
-  assert.doesNotMatch(JSON.stringify(chart), /4102|A01\.0/);
+  assert.doesNotMatch(redactionDetails(chart), /4102|A01\.0/);
   assert.deepEqual(requests, []);
 });
 
@@ -164,7 +171,7 @@ test("catalog-only approval blocks standalone readback and console filing", asyn
   for (const result of [readback, filing]) {
     assert.equal(result.status, "scope_denied");
     assert.equal(result.operation, "documents_list");
-    assert.doesNotMatch(JSON.stringify(result), /4101|A01\.0/);
+    assert.doesNotMatch(redactionDetails(result), /4101|A01\.0/);
   }
   assert.deepEqual(requests, []);
 });
@@ -377,7 +384,7 @@ for (const [name, overrides] of [
     assert.match(result.reason, /authorized response scope/);
     assert.deepEqual(operations, recoveryReads);
     assert.equal(checkpoint(), pendingCheckpoint);
-    assert.doesNotMatch(JSON.stringify({ result, timing }), /87211|87212|87213|8901|Training draft|Other clinic/);
+    assert.doesNotMatch(redactionDetails({ result, timing }), /87211|87212|87213|8901|Training draft|Other clinic/);
   });
 }
 
@@ -398,7 +405,7 @@ for (const [name, status, switchContext] of [
     assert.equal(result.operation, "pending_list");
     assert.deepEqual(operations, readThroughPending);
     assert.equal(checkpoint(), null);
-    assert.doesNotMatch(JSON.stringify({ result, timing }), /87211|Training draft/);
+    assert.doesNotMatch(redactionDetails({ result, timing }), /87211|Training draft/);
   });
 }
 
@@ -431,7 +438,7 @@ for (const [name, overrides, denial] of [
     assert.equal(request.url, `${tab.location.origin}/AppleseedSmartcareTrain/BasePages/Documents.aspx?scId=978&isExternalURL=false`);
     assert.equal(request.options.body.get("requestParametersValues"),
       "UnsavedChangeId=87211^DocumentNavigationName=Diagnosis Document^DocumentId=0^MoreDetail=N^clientId=4101^clientName=Synthetic chart");
-    assert.doesNotMatch(JSON.stringify({ result, timing }), /Other clinic|Y93\.9|Synthetic diagnosis|87211|87212|87213/);
+    assert.doesNotMatch(redactionDetails({ result, timing }), /Other clinic|Y93\.9|Synthetic diagnosis|87211|87212|87213/);
   });
 }
 
@@ -630,7 +637,7 @@ test("a redirect cannot forward a catalog POST or browser credentials", async t 
   assert.equal(result.operation, "catalog_lookup");
   assert.equal(requests.length, 1);
   assert.deepEqual(receivedAtDestination, []);
-  assert.doesNotMatch(JSON.stringify(result), /outside|99999|unexpected.*session|4101|A01\.0/);
+  assert.doesNotMatch(redactionDetails(result), /outside|99999|unexpected.*session|4101|A01\.0/);
 });
 
 for (const [name, response] of [
@@ -650,7 +657,7 @@ for (const [name, response] of [
     assert.equal(result.status, "session_unavailable");
     assert.equal(result.operation, "catalog_lookup");
     assert.equal(requests.length, 1);
-    assert.doesNotMatch(JSON.stringify(result), /secret-marker|outside|4101|A01\.0|B01\.0/);
+    assert.doesNotMatch(redactionDetails(result), /secret-marker|outside|4101|A01\.0|B01\.0/);
   });
 }
 
@@ -691,7 +698,7 @@ test("the shipped browser module returns a redacted denial and zero HTTP timings
   assert.equal(result.reason, "SmartCare deployment scope is unverified.");
   assert.equal(result.phase, "preflight");
   assert.match(result.runRef, /^[0-9a-f-]{36}$/);
-  assert.doesNotMatch(JSON.stringify(result), /4101|A01\.0/);
+  assert.doesNotMatch(redactionDetails(result), /4101|A01\.0/);
   assert.equal(timing.finished, true);
   assert.deepEqual(timing.requests, []);
   assert.deepEqual(requests, []);

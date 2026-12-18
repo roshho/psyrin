@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { redactionDetails } = require("./helpers/smartcare-redaction.cjs");
 const { openTab, legacyApproval, loadPanel, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
   filingCheckpointKey, receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor, simulatedStorage } =
   require("./helpers/smartcare-browser.cjs");
@@ -264,7 +265,7 @@ test("an unbound checkpoint for the current chart under a different operator blo
   assert.equal(result.status, "recovery_required");
   assert.deepEqual(fixture.events.filter(operation => writeOperations.has(operation)), []);
   assert.deepEqual([...fixture.storage], [[key, raw]]);
-  assert.doesNotMatch(JSON.stringify({ result, timing }), /948112|inputHash|baseline/);
+  assert.doesNotMatch(redactionDetails({ result, timing }), /948112|inputHash|baseline/);
 });
 
 test("overlapping chart and document IDs in another clinic use independent locks and checkpoints", { timeout: 5000 }, async t => {
@@ -316,7 +317,7 @@ test("an attempt copied from another application base cannot be adopted at the c
   assert.match(result.reason, /filing checkpoint/);
   assert.deepEqual(second.events, []);
   assert.deepEqual([...second.storage], journal);
-  assert.doesNotMatch(JSON.stringify(result), /AnotherSyntheticApplication|701/);
+  assert.doesNotMatch(redactionDetails(result), /AnotherSyntheticApplication|701/);
 });
 
 test("filing can retry after storage rejected the first checkpoint", async t => {
@@ -414,7 +415,7 @@ test("legacy checkpoints cannot adopt matching saved or pending records by ident
     const result = await browser.smartCareFile(diagnosisFile(diagnoses), { confirmedDiscardedPendingId: "201" });
     assert.equal(result.status, "recovery_required");
     assert.match(result.reason, /checkpoint may belong to this chart/);
-    assert.doesNotMatch(JSON.stringify(result), /701|201/);
+    assert.doesNotMatch(redactionDetails(result), /701|201/);
     assert.deepEqual(fixture.events.slice(before), []);
     assert.deepEqual([...fixture.storage], [[legacyKey, legacy]]);
     assert.deepEqual([...fixture.documents.keys()], ["600", "701"]);
@@ -523,7 +524,7 @@ test("an ambiguous save error does not trigger immediate restoration even when a
   assert.ok(fixture.documents.has("701"));
   assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).awaiting, "save");
   assert.equal(result.documentId, undefined);
-  assert.doesNotMatch(JSON.stringify(result), /unexpected write failure/);
+  assert.doesNotMatch(redactionDetails(result), /unexpected write failure/);
 });
 
 test("a conflicting revision in the save receipt stops before any readback or restoration", async t => {
@@ -553,7 +554,7 @@ test("an autosave receipt with conflicting pending IDs leaves the checkpoint awa
 
   assert.equal(result.status, "recovery_required");
   assert.equal(result.operation, "autosave");
-  assert.doesNotMatch(JSON.stringify(result), /999/);
+  assert.doesNotMatch(redactionDetails(result), /999/);
   assert.equal(fixture.events.at(-1), "Autosave");
   assert.equal(JSON.parse(beforeReceipt).awaiting, "autosave");
   assert.equal(fixture.storage.get(checkpointKey), beforeReceipt);
@@ -579,7 +580,7 @@ for (const operation of ["Autosave", "update"]) {
     assert.equal(attempt.awaiting, operation === "Autosave" ? "autosave" : "save");
     assert.equal(attempt.documentId, undefined);
     if (operation === "Autosave") assert.equal(attempt.pendingId, undefined);
-    assert.doesNotMatch(JSON.stringify({ result, timing, attempt }), /Other synthetic clinic/);
+    assert.doesNotMatch(redactionDetails({ result, timing, attempt }), /Other synthetic clinic/);
   });
 }
 
@@ -937,7 +938,7 @@ test("a corrected retry preserves a pending draft after the autosave response is
   assert.equal(attempt.awaiting, "autosave");
   assert.equal(attempt.pendingId, undefined);
   assert.equal(attempt.documentId, undefined);
-  assert.doesNotMatch(recorded, /F33\.1|F41\.1|Z59\.00|Medium|Signed|600/);
+  assert.doesNotMatch(recorded, /F33\.1|F41\.1|Z59\.00|Medium|Signed|"600"/);
   assert.equal(fixture.events.includes("update"), false);
   const pending = structuredClone([...fixture.pending.values()]);
   assert.deepEqual(pending, [{
@@ -1351,7 +1352,7 @@ test("a generic delete permission cannot replace server evidence at the point of
   assert.deepEqual(original.events.slice(before).filter(operation => writeOperations.has(operation)), []);
   assert.deepEqual([...original.documents.keys()], ["600", "701"]);
   assert.deepEqual([...original.storage], journal);
-  assert.doesNotMatch(JSON.stringify(result), /14815|701/);
+  assert.doesNotMatch(redactionDetails(result), /14815|701/);
 });
 
 test("a scoped checkpoint cannot adopt an overlapping draft without SmartCare's ownership marker", async t => {
@@ -1372,7 +1373,7 @@ test("a scoped checkpoint cannot adopt an overlapping draft without SmartCare's 
   assert.deepEqual(fixture.events.slice(before).filter(operation => writeOperations.has(operation)), []);
   assert.deepEqual([...fixture.documents.keys()], ["600", "701"]);
   assert.deepEqual([...fixture.storage], journal);
-  assert.doesNotMatch(JSON.stringify(result), /14815|701/);
+  assert.doesNotMatch(redactionDetails(result), /14815|701/);
 });
 
 test("the server stops restoration if the saved state changes at deletion time", async t => {
