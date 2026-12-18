@@ -592,6 +592,29 @@ test("readback stops when the chart history changes while reading a Documents pa
   assert.deepEqual(operations, ["open", "page 0"]);
 });
 
+test("filing checks a wrong-chart Documents response before looking up the diagnosis code", async t => {
+  const { tab, operations, checkpoint } = pendingTab(t, { listEvidence: pendingListEvidence });
+  const fetch = tab.fetch;
+  tab.fetch = async (url, options) => {
+    const response = await fetch(url, options);
+    if (url.pathname.endsWith("List.aspx")) {
+      return { ...response, text: async () => metadata({ ClientId: "4102", ClinicId: documentsApproval.clinic }) + documentGrid([]) };
+    }
+    if (url.pathname.endsWith("ICDTenDiagnosisDocumentHandler.ashx")) {
+      return { ...response, text: async () => "[]" };
+    }
+    return response;
+  };
+
+  const invalidCode = new Blob([JSON.stringify({ ...input, diagnoses: [{ icd10: "F99.99", type: "Primary" }] })]);
+  const result = await tab.smartCareFile(invalidCode);
+
+  assert.equal(result.status, "scope_denied");
+  assert.equal(result.operation, "documents_list");
+  assert.deepEqual(operations, ["open"]);
+  assert.equal(checkpoint(), null);
+});
+
 test("standalone preflight and read-only filing stop without writes or checkpoint changes", async t => {
   const { tab, operations } = documentsTab(t);
   const preflight = await tab.smartCarePreflight(file);

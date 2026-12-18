@@ -47,16 +47,13 @@ SmartCare permitted two **In Progress** Diagnosis Documents on `14815`. Both row
 
 ### File an unsigned draft with the script
 
-Our `dist/smartcare.js` bundle adds the **SmartCare diagnosis filing** panel to the open browser tab when you run it. SmartCare's own **Diagnosis Document** editor is the screen shown in the manual steps above.
+The [live demo launcher](../README.md#run-the-live-sandbox-demo) opens the diagnosis filing panel in a signed-in training chart. The [local simulation](../README.md#run-the-local-simulation) offers the same presentation controls using a temporary simulated chart.
 
-The shipped build opens the panel with filing disabled. The walkthrough below shows the workflow in simulation. A live run requires the approvals documented in the [request inventory](smartcare-request-inventory.md).
+1. Click **Use sample JSON** to select the demo diagnoses for the open chart. The scratch chart uses a distinct two-row sample and the assignment charts use their handout inputs.
+2. Confirm the chart and check **I checked this chart and reviewed any Flag Alert**. Click **File unsigned draft** and keep the tab open while the panel shows progress.
+3. The panel reports **Filed** after verifying the document is **In Progress** with the intended diagnosis rows. Submit the same sample again to see **Already filed** with the same document ID.
 
-1. From the repository root, run `npm ci` and `npm run build`. Save the [example diagnosis JSON](../README.md#diagnosis-json) in a `.json` file. Set `clientId` to the intended training chart.
-2. Sign in to SmartCare, open that chart, and review any **Flag Alert**. In the same tab, open Developer Tools and select **Console**. Paste the contents of the generated `dist/smartcare.js` file and press Enter. The filing panel opens on the right. If you close it, run `smartCareOpenPanel()` in the same console to reopen it.
-3. In the panel, choose your JSON file, confirm the current client ID, and check **I checked this chart and reviewed any Flag Alert**. Click **File unsigned draft** and keep the tab open while the panel shows progress.
-4. When the panel reports **Filed** or **Already filed**, note the document ID. Open that record from SmartCare's **Documents** list and check that it is **In Progress** with the intended diagnosis rows. If the panel reports a conflict or requests recovery, review its message and check [Documents and Unsaved Changes](#6-recover-from-a-lost-session-stalled-save-or-interrupted-edit) before retrying.
-
-The screenshot and [19-second walkthrough](images/smartcare/filing-panel-demo.mp4) use a simulated training chart. The displayed document ID and timings are from the demonstration.
+The [44-second live recording](images/smartcare/live-filing-demo.mp4) shows the reset, unsigned filing, and repeat submission on scratch client `14815`. The screenshot below shows the panel on a simulated chart.
 
 ![Script-provided filing panel showing the selected JSON file, chart-review checkbox, File unsigned draft button, and verified result on a simulated chart](images/smartcare/filing-panel.png)
 

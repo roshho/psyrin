@@ -21,7 +21,7 @@ export type SmartCareCatalogResult = {
 export type SmartCareOperation =
   | "catalog_lookup" | "documents_list" | "documents_page" | "document_editor" | "pending_editor"
   | "pending_list" | "draft_new" | "grid_delete" | "grid_insert" | "autosave" | "unsigned_save"
-  | "unsigned_validation" | "pending_delete" | "draft_delete";
+  | "draft_delete";
 
 type SmartCareRequestDiagnostic = {
   reason: string;

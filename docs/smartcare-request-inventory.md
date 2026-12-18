@@ -1,6 +1,6 @@
 # SmartCare request inventory
 
-See [ADR 0003](adr/0003-require-reviewed-evidence-for-smartcare-operations.md) for the deployment policy and operation approval decision. Deployment approval lives in [`scripts/smartcare-readback.ts`](../scripts/smartcare-readback.ts) and requires integration-owner review. The shipped policy is empty. An enrolled operator can use exact catalog lookup and scoped Documents readback after each operation is approved. Standalone preflight can use both capabilities. New filing operations are enabled only in the simulator. Draft restoration has a separate approval requirement, with evidence supplied only in the simulator.
+This inventory describes the reviewed integration build. The [assignment sandbox demo](../README.md#run-the-live-sandbox-demo) uses the earlier filing runner on the training tenant. See [ADR 0003](adr/0003-require-reviewed-evidence-for-smartcare-operations.md) for the deployment policy and operation approval decision. Deployment approval lives in [`scripts/smartcare-readback.ts`](../scripts/smartcare-readback.ts) and requires integration-owner review. The shipped policy is empty. An enrolled operator can use exact catalog lookup and scoped Documents readback after each operation is approved. Standalone preflight can use both capabilities. The current integration’s new filing operations and draft restoration use simulator-only approvals.
 
 ## Scope evidence required for enrollment
 

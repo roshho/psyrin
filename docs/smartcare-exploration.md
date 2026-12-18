@@ -13,6 +13,30 @@ All four runs used the training portal. The filing script requested unsigned val
 | C · `14873` | The operator reviewed the Flag Alert before filing. The script verified the requested rows in unsigned document `346621`. The prior document `611` remained Signed at version 1. |
 | D · `14840` | The catalog returned no exact match for `F99.99`. The script reported `catalog_no_match` before opening a draft. Independent reads showed empty Documents and Unsaved Changes lists. |
 
+## Live launcher verification
+
+**Verified in training on December 18, 2026.** The Chrome launcher used the earlier runner to file document `346640` on scratch client `14815`. Independent readback returned **In Progress**, version `1`, with `F33.1` Primary and Low severity followed by `F41.1` Additional with blank severity. Submitting the same sample again returned **Already filed** with document ID `346640`.
+
+The all-date Documents list showed exactly one new document. The original drafts `346567`, `346580`, and `346634` remained In Progress at version `1`. Unsaved Changes still contained item `237` for `346634`. The launcher treats those recorded scratch items as existing work and leaves them in place.
+
+No clients were created. The attempt to register a separate synthetic client saved inquiry `638`. The Create New Client Record control stayed disabled, so the live filing used the assigned scratch chart.
+
+**Verified in training during the recorded reset.** SmartCare’s **Select Action → Delete** removed only demo draft `346640`. The runner recognized the restored starting state and filed new draft `346641`. Independent readback confirmed version `1`, both requested rows, and **In Progress** status. An identical rerun returned **Already filed** with `346641`. The original scratch drafts and pending item `237` remained present.
+
+## Performance after reusing the Documents list
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Live identical retry on scratch draft `346641`, median of four runs per build | 3.74 s, 17 requests | 2.29 s, 11 requests |
+| Guarded runner on the one-page local fixture, fresh filing | 27 requests | 25 requests |
+| Guarded runner on the same fixture, identical retry | 11 requests | 9 requests |
+| Browser build, median of three runs per build | 4.14 s | 1.42 s |
+| Sandbox runner preparation on subsequent launches | 1.26 s with recompilation | 38 ms with a cache hit |
+
+Both live measurements returned **Already filed** with `346641`. The runner reused an all-date listing already confirmed in the same run. It still reads the saved editor on both sides of the pending-work check and refreshes Documents after the final editor read. Fresh filing request counts above come from simulation. The cache timing measures runner preparation and excludes opening Chrome, loading SmartCare, and signing in.
+
+An outcome comparison in Chrome covered fresh filing, identical retries, invalid input, conflicting diagnoses, pending work, session loss, and a same-version row change during verification. The guarded runner checks Documents before looking up codes, so a wrong-chart response takes precedence over an invalid code. It refreshes the Documents list again before staging.
+
 ## SmartCare behavior
 
 | Evidence | Filing behavior |

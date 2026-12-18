@@ -1,6 +1,33 @@
 # SmartCare diagnosis filing
 
-File an unsigned Diagnosis Document in the SmartCare training portal from a JSON file. See the [assignment brief](docs/instructions.md) and the [findings from the training runs](docs/smartcare-exploration.md).
+The SmartCare browser runner takes a JSON diagnosis update and files a verified unsigned Diagnosis Document. See the [assignment brief](docs/instructions.md) and the [findings from the training runs](docs/smartcare-exploration.md).
+
+## Run the live sandbox demo
+
+Use a full Git clone with Node.js 24 and Chrome installed. Run these commands from the repository root.
+
+```sh
+npm ci
+npm run demo
+```
+
+1. Sign in to SmartCare in the launcher window, open scratch client `14815` or the assigned training chart, and review any Flag Alert.
+2. Click **Use sample JSON** in the panel or select your own diagnosis file. Confirm the chart review and click **File unsigned draft**.
+3. After the panel reports **Filed**, reopen the reported document in SmartCare’s **Documents** list and check that it is **In Progress**. An identical submission verifies the same draft and reports **Already filed**.
+
+The launcher builds the earlier assignment runner from a pinned commit and loads it in the signed-in training tab. In-tab HTTP requests use SmartCare’s browser-managed session and current chart. The demo keeps its own Chrome profile so a retry can recover its filing checkpoint. Set `CHROME_PATH` if Chrome is installed at a custom location. The scratch sample uses `F33.1` Primary with Low severity and `F41.1` Additional. [Live verification](docs/smartcare-exploration.md#live-launcher-verification)
+
+The [assignment brief](docs/instructions.md) authorizes filings in the training tenant. The main integration build follows a separate [reviewed deployment policy](docs/adr/0003-require-reviewed-evidence-for-smartcare-operations.md) for shared sessions. The live launcher is limited to the assignment sandbox.
+
+### Reset the scratch demo for a fresh filing
+
+On scratch client `14815`, open the demo draft with the ID reported by the panel. If SmartCare shows its **Unsaved Changes** prompt, choose **Review Later** to preserve the earlier pending edit. Confirm the demo draft’s ID and **In Progress** status, then choose **Select Action → Delete**. The recorded reset left demo draft `346641`. The original scratch drafts are `346567`, `346580`, and `346634`.
+
+In the same launcher profile, click **Use sample JSON**, confirm the chart, and submit again. The runner checks that the old demo draft is gone and verifies the original Documents and pending-work state before it files a fresh draft. Submit the sample once more to show **Already filed** with the new ID. [Live reset recording](docs/images/smartcare/live-filing-demo.mp4) · [SmartCare’s delete steps](docs/smartcare-manual-workflow.md#5-remove-a-row-or-discard-a-scratch-draft)
+
+## Run the local simulation
+
+`npm run demo:local` opens the local simulation. It keeps the sample chart and drafts in memory and sends zero requests to SmartCare. The [19-second recording](docs/images/smartcare/filing-panel-demo.mp4) shows the simulated workflow.
 
 ## Build and test locally
 
@@ -11,15 +38,7 @@ npm ci
 npm test
 ```
 
-`npm test` builds the browser bundle at `dist/smartcare.js` and runs the filing and recovery tests against simulated SmartCare responses. The tests run entirely in Node.js. To rebuild just the browser files after installing dependencies, run `npm run build`.
-
-## Open the panel in SmartCare
-
-The default build ships with an empty deployment policy and sends zero requests to SmartCare. In a signed-in chart the panel shows **SmartCare deployment scope is unverified** and disables the file picker and submit button. Integration-owner approval can enable exact catalog lookup and chart-scoped Documents readback. Live filing and recovery require further operation-specific verification. See the [request inventory](docs/smartcare-request-inventory.md).
-
-1. Build the browser files using the commands above.
-2. In a Chromium browser with Web Locks support, sign in to the [SmartCare training portal](https://dtappleseedsc.smartcarenet.com/AppleseedSmartcareTrain) using the sandbox credentials from the handout. Open the intended client chart and review any Flag Alert.
-3. Paste the contents of `dist/smartcare.js` into the developer console in that same tab. The panel opens automatically and reads the chart context from the signed-in session.
+`npm test` builds the browser files and runs the filing and recovery tests against simulated SmartCare responses. The tests run entirely in Node.js. To build the browser files without running the tests, run `npm run build`.
 
 ## Diagnosis JSON
 
@@ -39,6 +58,8 @@ The simulated workflow uses the same input format as the browser panel and TypeS
 Keep `clientId` a string and list diagnoses in document order. Omit `severity` to leave it blank.
 
 ## Call filing from TypeScript
+
+The default build ships with an empty deployment policy and sends zero requests to SmartCare. Integration-owner approval can enable exact catalog lookup and chart-scoped Documents readback. Live filing and recovery require further operation-specific verification. See the [request inventory](docs/smartcare-request-inventory.md).
 
 `npm run build` compiles the TypeScript API to `dist/smartcare-api.mjs` and `dist/smartcare-core.js` for the browser. Keep `dist/smartcare-api.d.mts` alongside the API module when compiling your TypeScript integration. The compiled caller runs in the original signed-in SmartCare training tab, with the intended chart open and any Flag Alert reviewed. This example assumes `dist/` is next to your caller.
 
@@ -64,7 +85,7 @@ These statuses describe the guarded filing workflow exercised by the local simul
 
 In-place corrections, standalone validation of an existing draft, and automated pending-item deletion require their own server-side scope and effect guarantees. Use the clinician's SmartCare workflow for those actions until the operations are approved.
 
-The bundle exposes `smartCareOpenPanel()` to reopen the panel, `smartCarePreflight()` for read-only checks, and `smartCareFile(file)` for a `File` or JSON `Blob`. Use `smartCareReadback({ clientId: "14824", allDates: true })` to verify the all-date list. Add a `documentId` and the input's `diagnoses` to compare the stored rows.
+For a manual check in SmartCare, reopen the reported document from **Documents** and verify its status and diagnosis rows. [Walkthrough](docs/smartcare-manual-workflow.md#3-create-and-save-an-unsigned-draft)
 
 ## Local checks
 

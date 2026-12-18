@@ -141,8 +141,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       run.requireOperation(clientId, "documents_list");
     }
 
-    async function readOnChart(documentId?: string, filingAttempt?: string) {
-      const result = await readSmartCare({ clientId, documentId, allDates: true }, run, filingAttempt);
+    async function readOnChart(documentId?: string, filingAttempt?: string, reuseVerifiedListing = false) {
+      const result = await readSmartCare({ clientId, documentId, allDates: true }, run, filingAttempt, reuseVerifiedListing);
       if ("operation" in result) throw new SmartCareContextError(result);
       return result;
     }
@@ -174,8 +174,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       writeAttempt({ ...attempt, baseline: undefined, pendingId: undefined, finished: true });
     }
 
-    async function verifyOwnedDraft(attempt: Attempt) {
-      const read = await readOnChart(attempt.documentId, attempt.autosaveToken);
+    async function verifyOwnedDraft(attempt: Attempt, reuseVerifiedListing = false) {
+      const read = await readOnChart(attempt.documentId, attempt.autosaveToken, reuseVerifiedListing);
       if (read.status === "not_in_progress") throw new SmartCareWorkflowError("The filing-owned draft is no longer In Progress.");
       if (read.status !== "read" || read.document.documentId !== attempt.documentId) {
         throw new SmartCareWorkflowError("reason" in read ? read.reason : "The filing-owned draft could not be confirmed in SmartCare.");
@@ -197,7 +197,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       await verifyOwnedDraft(attempt);
       if ((await getPending()).length) throw new SmartCareWorkflowError("SmartCare has unresolved pending work.");
       // SmartCare can retain a clinician's edits under the same document version.
-      const { document: verified, documents } = await verifyOwnedDraft(attempt);
+      const { document: verified, documents } = await verifyOwnedDraft(attempt, true);
       const active = documents.filter(row => row.status === "In Progress");
       if (active.length !== 1 || active[0].documentId !== verified.documentId || active[0].version !== verified.version) {
         const found = active.map(row => `${row.documentId} (version ${row.version})`).join(", ") || "none";

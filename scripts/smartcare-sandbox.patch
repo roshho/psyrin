@@ -1,0 +1,158 @@
+--- a/scripts/smartcare-readback.ts
++++ b/scripts/smartcare-readback.ts
+@@ -197,8 +197,11 @@
+   return text;
+ }
+
+-// Compile with npm run build, then paste dist/smartcare-readback.js into the training app console.
+-globalThis.smartCareReadback = async function smartCareReadback(input, trace) {
++globalThis.smartCareReadback = (input, trace) => readSandboxSmartCare(input, trace);
++
++async function readSandboxSmartCare(
++  input?: SmartCareReadbackInput | null, trace?: SmartCareTrace, startingDocuments?: SmartCareDocument[],
++): Promise<SmartCareReadbackResult> {
+   const { clientId, documentId, diagnoses, allDates } = input ?? {};
+   const id = String(clientId ?? "");
+   const targetDocument = documentId == null ? undefined : String(documentId);
+@@ -294,7 +297,7 @@
+   }
+
+   try {
+-    const documents = await readDocuments();
++    const documents = startingDocuments ?? await readDocuments();
+     if (!targetDocument) return { status: "listed", clientId: id, documents };
+
+     const entry = documents.find(item => item.documentId === targetDocument);
+@@ -325,4 +328,4 @@
+     if (error instanceof SmartCareContextError) return { status: error.status, reason };
+     return { status: "readback_failed", clientId: id, documentId: targetDocument, reason };
+   }
+-};
++}
+--- a/scripts/smartcare-file.ts
++++ b/scripts/smartcare-file.ts
+@@ -167,6 +167,8 @@
+     const { clientId, diagnoses, mappings } = input;
+     const { timestamp, historyId, bannerTab, operator } = context;
+     const key = `psyrin:filing:v1:${operator}:${clientId}`;
++    const preservedDrafts = new Set(clientId === "14815" ? ["346567", "346580", "346634"] : []);
++    const isDemoDraft = (document: SmartCareDocument) => !preservedDrafts.has(document.documentId);
+     const base = new URL("../", location.href);
+     const diagnosisRows = checkpointRows(diagnoses);
+     const inputHash = await hashRows(diagnosisRows);
+@@ -186,9 +188,12 @@
+       return smartCarePost(url, body, assertContext, { trace, recordReceipt });
+     }
+
+-    async function readOnChart(documentId?: string) {
++    async function readOnChart(documentId?: string, startingDocuments?: SmartCareDocument[]) {
+       assertContext();
+-      const result = await smartCareReadback({ clientId, documentId, allDates: true }, trace);
++      const request = { clientId, documentId, allDates: true };
++      const result = startingDocuments
++        ? await readSandboxSmartCare(request, trace, startingDocuments)
++        : await smartCareReadback(request, trace);
+       assertContext();
+       if (result.status === "session_unavailable" || result.status === "wrong_client") {
+         throw new SmartCareContextError(result.status, result.reason);
+@@ -275,6 +280,10 @@
+         const [, screen, client, selectedClient, id, documentId, encodedFilters] = match;
+         const token = encodedFilters?.match(/(?:^|%5E)(?:%23text%3D)?PsyrinFilingAttempt%3D([a-f0-9-]+)(?:%5E|$)/i)?.[1];
+         return { screen, client, selectedClient, id, documentId, token };
++      }).filter(item => {
++        if (item.client !== item.selectedClient) throw new Error("The pending list has conflicting chart identifiers.");
++        if (item.client !== clientId) return false;
++        return !(preservedDrafts.has(item.documentId) && item.documentId === "346634" && item.id === "237");
+       });
+     }
+
+@@ -287,8 +296,8 @@
+       return attempt;
+     }
+
+-    async function verifyOwnedDraft(attempt: Attempt) {
+-      const read = await readOnChart(attempt.documentId);
++    async function verifyOwnedDraft(attempt: Attempt, startingDocuments?: SmartCareDocument[]) {
++      const read = await readOnChart(attempt.documentId, startingDocuments);
+       if (read.status === "not_in_progress") throw new Error("The filing-owned draft is no longer In Progress.");
+       if (read.status !== "read" || read.document.documentId !== attempt.documentId) {
+         throw new Error("reason" in read ? read.reason : "The filing-owned draft could not be confirmed in SmartCare.");
+@@ -305,16 +314,19 @@
+       return read;
+     }
+
+-    async function verifyCompletedFiling(attempt: Attempt) {
++    async function verifyCompletedFiling(attempt: Attempt, startingDocuments?: SmartCareDocument[]) {
+       trace?.moveTo("verify");
+-      await verifyOwnedDraft(attempt);
++      const first = await verifyOwnedDraft(attempt, startingDocuments);
+       if ((await getPending()).length) throw new Error("SmartCare has unresolved pending work.");
+       // SmartCare can retain a clinician's edits under the same document version.
+-      const { document: verified, documents, revision } = await verifyOwnedDraft(attempt);
+-      const active = documents.filter(row => row.status === "In Progress");
++      const { document: verified, documents, revision } = await verifyOwnedDraft(attempt, first.documents);
++      const active = documents.filter(row => row.status === "In Progress" && isDemoDraft(row));
+       if (active.length !== 1 || active[0].documentId !== verified.documentId || active[0].version !== verified.version) {
+         const found = active.map(row => `${row.documentId} (version ${row.version})`).join(", ") || "none";
+         throw new Error(`Expected one In Progress Diagnosis Document (${verified.documentId}, version ${verified.version}). Found ${found}.`);
++      }
++      if (preservedDrafts.size && snapshot(documents.filter(row => row.documentId !== verified.documentId)) !== attempt.baseline) {
++        throw new Error("The other Diagnosis Documents on the scratch chart changed during filing.");
+       }
+       return { ...verified, revision };
+     }
+@@ -343,7 +355,7 @@
+
+     async function verifyExistingAfterLostSave(attempt: Attempt) {
+       const documents = await listDocuments();
+-      const active = documents.filter(row => row.status === "In Progress");
++      const active = documents.filter(row => row.status === "In Progress" && isDemoDraft(row));
+       if (active.length !== 1) return;
+       const [{ documentId }] = active;
+       if (snapshot(documents.filter(row => row.documentId !== documentId)) === attempt.baseline &&
+@@ -643,6 +655,26 @@
+         reason: "The browser could not read a valid filing checkpoint. Review Documents and Unsaved Changes.",
+       };
+     }
++    let retryDocuments = input.documents;
++    const retryDocumentId = prior?.documentId;
++    // Confirm a missing draft with fresh reads before clearing a checkpoint for a manual reset.
++    if (preservedDrafts.size && prior?.finished && !prior.amendment && prior.inputHash === inputHash &&
++        !retryDocuments.some(row => row.documentId === retryDocumentId)) {
++      const completed = prior;
++      try {
++        retryDocuments = await listDocuments();
++        if (snapshot(retryDocuments) === completed.baseline) {
++          if ((await getPending()).length || snapshot(await listDocuments()) !== completed.baseline) {
++            throw new Error("The scratch chart has changed. Review Documents and Unsaved Changes before restarting the demo.");
++          }
++          localStorage.removeItem(key);
++          prior = undefined;
++        }
++      } catch (error) {
++        return recoveryResult(completed, error);
++      }
++    }
++
+     if (prior) {
+       const inputChanged = prior.inputHash !== inputHash;
+       if (prior.amendment || (prior.finished && inputChanged)) return correctVerifiedDraft(prior);
+@@ -653,7 +685,8 @@
+           if (existing) return existing;
+         }
+         if (prior.validationPassed && prior.documentId && !prior.restoring && !inputChanged) {
+-          const verified = await verifyCompletedFiling(prior);
++          const startingDocuments = retryDocuments.some(row => row.documentId === retryDocumentId) ? retryDocuments : undefined;
++          const verified = await verifyCompletedFiling(prior, startingDocuments);
+           writeAttempt({ ...prior, documentVersion: verified.version, documentRevision: verified.revision, finished: true });
+           return { status: "already_filed", clientId, documentId: prior.documentId };
+         }
+@@ -665,7 +698,7 @@
+     }
+
+     const existing = await listDocuments();
+-    const draft = await smartCareInspectDrafts(input, existing, trace);
++    const draft = await smartCareInspectDrafts(input, existing.filter(isDemoDraft), trace);
+     if (draft.status !== "no_draft" && draft.status !== "matching_draft") return draft;
+     const pendingBeforeFiling = await getPending();
+     if (draft.status === "matching_draft") {
