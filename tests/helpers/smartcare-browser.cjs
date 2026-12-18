@@ -63,6 +63,7 @@ const legacyApproval = {
     1: simulatedAccount(["14815", "14824", "14838", "14840", "14873"], legacyOperations),
     2: simulatedAccount(["14815"], legacyOperations),
     51: simulatedAccount(["14824"], legacyOperations),
+    52: simulatedAccount(["14824"], legacyOperations),
   },
 };
 
@@ -204,10 +205,13 @@ function openTab(t, globals, { timestamp = "training-tab", approval, simulateWri
   return tab;
 }
 
-function loadPanel(tab) {
-  const filename = join(dist, "smartcare.js");
+function panelSource(tab) {
   const { approval, simulateWrites } = approvalsByTab.get(tab);
-  new vm.Script(sourceFor(filename, approval, simulateWrites), { filename }).runInContext(tab);
+  return sourceFor(join(dist, "smartcare.js"), approval, simulateWrites);
+}
+
+function loadPanel(tab) {
+  new vm.Script(panelSource(tab), { filename: "smartcare.js" }).runInContext(tab);
   const panel = tab.document.getElementById("psyrin-smartcare-panel").shadowRoot;
   const dialog = panel.querySelector("dialog");
   // JSDOM has no dialog top layer. Track the modal lifecycle in the fixture.
@@ -238,7 +242,7 @@ function parseDiagnosisRow(tab, form, versionId = "-1") {
 }
 
 module.exports = {
-  openTab, loadPanel, loadModule, catalogApproval, legacyApproval,
+  openTab, loadPanel, panelSource, loadModule, catalogApproval, legacyApproval,
   hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
   filingScope, filingCheckpointKey, receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor, simulatedStorage,
 };

@@ -47,18 +47,27 @@ SmartCare permitted two **In Progress** Diagnosis Documents on `14815`. Both row
 
 ### File an unsigned draft with the script
 
-The [bookmark launcher](../README.md#file-in-the-live-training-sandbox) opens the filing panel in the active Appleseed training chart. SmartCare's own Diagnosis Document editor is the screen shown in the manual steps above.
+The [live demo launcher](../README.md#run-the-live-sandbox-demo) opens the diagnosis filing panel in a signed-in training chart. The [local simulation](../README.md#run-the-local-simulation) offers the same presentation controls using a temporary simulated chart.
 
-1. Build the project, open `dist/open-smartcare-panel.html` in Chromium, and drag **SmartCare filing panel** to the bookmarks bar. Save the [example diagnosis JSON](../README.md#diagnosis-json) in a `.json` file for the intended chart.
-2. Sign in to the training portal, open that chart, and review its **Flag Alert** and **Unsaved Changes**. Click the bookmark in that same tab to open or reopen the panel.
-3. Choose your JSON file, confirm the current client ID and chart review, then click **File unsigned draft**. Keep the tab open while the panel shows progress.
-4. When the panel reports **Filed** or **Already filed**, note the document ID. Open that record from SmartCare's **Documents** list and check that it is **In Progress** with the intended diagnosis rows. If the panel reports a conflict or requests recovery, review its message and check [Documents and Unsaved Changes](#6-recover-from-a-lost-session-stalled-save-or-interrupted-edit) before retrying.
+1. Click **Use sample JSON** or upload a diagnosis file to add it to the **Filing queue**. Select the request and review its client ID and ordered diagnoses. The scratch chart uses a two-row sample and the assignment charts use their handout inputs.
+2. Check **I checked this chart and reviewed any Flag Alert**. Click **File unsigned draft** and keep the tab open while the panel shows progress.
+3. The panel reports **Filed** after verifying the draft and shows its document ID and last observed state, **In Progress**. Confirm chart review again and click **Retry** on the same queue entry to check for **Already filed** with the same ID.
 
-The screenshot and [19-second walkthrough](images/smartcare/filing-panel-demo.mp4) use a simulated training chart. The displayed document ID and timings are from the demonstration.
+The queue recording opens with the live Chrome result from training client `14815`. The queue reported **Already filed** for existing draft `346641`. Independent before-and-after reads matched the **In Progress** state, version `1`, both diagnosis rows, the Diagnosis Documents list, and the Unsaved Changes list. The live check used only read requests. The earlier live recording shows how `346641` was filed and reread. [Watch the filing queue walkthrough](images/smartcare/filing-queue-demo.mp4) · [Watch the earlier live filing](images/smartcare/live-filing-demo.mp4)
 
-![Script-provided filing panel showing the selected JSON file, chart-review checkbox, File unsigned draft button, and verified result on a simulated chart](images/smartcare/filing-panel.png)
+The standalone [bookmark launcher](../README.md#file-in-the-live-training-sandbox) also supports filing and verifying unsigned drafts from an active assignment chart.
+
+### Review a correction or conflict in the filing queue
+
+1. On a verified queue entry, choose **Refile corrected JSON**. Review the new ordered rows and the target document ID. Confirm chart review and click **Confirm refile**. A successful refile updates the same **In Progress** document and adds the amendment to **Filing history**.
+2. When the panel reports **Conflict with filed JSON**, compare the current document and any **Unsaved Changes** with the last verified input. **Filing history** shows that input and the blocked amendment with their separate outcomes.
+3. Click **Clear** when you finish reviewing the entry. Select **Show archived requests** to reopen its history. Clear acts on the local queue and preserves the SmartCare document and filing checkpoint.
+
+The simulated Chrome chapter shows all three inputs on document `91001`. A checked refile succeeds on the original unsigned draft. A later simulated clinician edit changes the saved rows under the same version. A second amendment stops with **Conflict with filed JSON**, and **Review simulated Documents** still shows the clinician’s rows. The recording ends by reopening the archived request. [Watch the correction and archive sequence](images/smartcare/filing-queue-demo.mp4)
 
 ## 4. Check whether someone changed a filed draft
+
+A live checked refile on scratch client `14815` staged a correction to document `346641` as Unsaved Changes item `261`. The panel stopped before save because SmartCare returned the pending editor when the runner requested the saved revision. The test left the item available for review. In this case use **Review Later** if SmartCare offers to discard all changes, since the chart also has earlier pending work. [Watch the live refile attempt](images/smartcare/live-refile-recovery.mp4)
 
 1. Reopen the saved row from **Documents** and compare it with the notes you made at filing. Look for a new status, version, author, effective date, or a row change. Check for added or removed rows and changes to type, severity, or order.
 2. In the editor, click the **More Detail** plus icon at the right of the document header. It exposes **Other Versions**, signer information, and acknowledgements. A change to the current rows can be meaningful even when the version or author is the same. The comparison shows what changed. It may take a clinician’s confirmation to determine who changed it or why.

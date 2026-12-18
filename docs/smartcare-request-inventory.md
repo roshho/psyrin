@@ -4,6 +4,8 @@ The built-in assignment profile permits the exact `https://dtappleseedsc.smartca
 
 The operation tables below also describe the generic enrollment contract. That policy remains empty for other deployments and requires integration-owner review. The sandbox reads the targeted pending editor for an autosave it receives and uses the existing SmartCare menu for operator review. It never calls the account-wide Unsaved Changes list or pending-delete endpoint. See [ADR 0003](adr/0003-require-reviewed-evidence-for-smartcare-operations.md) for the general policy.
 
+The separate [queue demo launcher](../README.md#run-the-live-sandbox-demo) uses a pinned assignment runner and a dedicated Chrome profile.
+
 ## Scope evidence required for enrollment
 
 - Record the exact HTTPS origin, canonical application base, training clinic, approved account and effective role, explicit authorized client chart IDs, and approval expiry. Keep evidence references in the corresponding account and operation policy entries.

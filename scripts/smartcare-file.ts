@@ -1,9 +1,20 @@
 type SmartCareFilingResult = import("./smartcare-api.mjs").SmartCareFilingResult;
 type SmartCarePhase = import("./smartcare-api.mjs").SmartCarePhase;
 
+type SmartCareQueueTarget = { documentId: string; diagnoses: SmartCareDiagnosisInput[]; checkpoint?: string };
+type SmartCareQueueEvidence = {
+  queueCheckpoint?: string;
+  observedDocument?: { id: string; status: string };
+  filedJsonConflict?: boolean;
+};
+
 type SmartCareFilingOptions = import("./smartcare-api.mjs").SmartCareFilingOptions & {
   onCheckpointWarning?: (clientId: string, changes: string[]) => void;
   confirmedChart?: string;
+  queueFiling?: boolean;
+  queueTarget?: SmartCareQueueTarget;
+  queueCorrection?: boolean;
+  queueChartKey?: string;
 };
 
 type SmartCareTrace = {
@@ -12,7 +23,7 @@ type SmartCareTrace = {
   finish: () => void;
 };
 
-declare var smartCareFile: (file?: Blob, options?: SmartCareFilingOptions) => Promise<SmartCareFilingResult>;
+declare var smartCareFile: (file?: Blob, options?: SmartCareFilingOptions) => Promise<SmartCareFilingResult & SmartCareQueueEvidence>;
 declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fileDiagnosisDraft;
 
 (() => {
@@ -131,7 +142,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
 
   async function fileOnChart(
     input: SmartCareFilingInput, run: SmartCareRun, scope: SmartCareFilingScope, options?: SmartCareFilingOptions,
-  ): Promise<SmartCareFilingResult> {
+  ): Promise<SmartCareFilingResult & SmartCareQueueEvidence> {
     const { clientId, diagnoses } = input;
     const chartPrefix = `psyrin:filing:v2:${JSON.stringify(scope.slice(0, 4)).slice(0, -1)},`;
     const key = `psyrin:filing:v2:${JSON.stringify(scope)}`;
@@ -142,8 +153,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       run.requireOperation(clientId, "documents_list");
     }
 
-    async function readOnChart(documentId?: string, filingAttempt?: string) {
-      const result = await readSmartCare({ clientId, documentId, allDates: true }, run, filingAttempt);
+    async function readOnChart(documentId?: string, filingAttempt?: string, reuseVerifiedListing = false) {
+      const result = await readSmartCare({ clientId, documentId, allDates: true }, run, filingAttempt, reuseVerifiedListing);
       if ("operation" in result) throw new SmartCareContextError(result);
       return result;
     }
@@ -175,8 +186,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       writeAttempt({ ...attempt, baseline: undefined, pendingId: undefined, finished: true });
     }
 
-    async function verifyOwnedDraft(attempt: Attempt) {
-      const read = await readOnChart(attempt.documentId, attempt.autosaveToken);
+    async function verifyOwnedDraft(attempt: Attempt, reuseVerifiedListing = false) {
+      const read = await readOnChart(attempt.documentId, attempt.autosaveToken, reuseVerifiedListing);
       if (read.status === "not_in_progress") throw new SmartCareWorkflowError("The filing-owned draft is no longer In Progress.");
       if (read.status !== "read" || read.document.documentId !== attempt.documentId) {
         throw new SmartCareWorkflowError("reason" in read ? read.reason : "The filing-owned draft could not be confirmed in SmartCare.");
@@ -198,7 +209,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       await verifyOwnedDraft(attempt);
       if (!run.assignment && (await getPending()).length) throw new SmartCareWorkflowError("SmartCare has unresolved pending work.");
       // SmartCare can retain a clinician's edits under the same document version.
-      const { document: verified, documents } = await verifyOwnedDraft(attempt);
+      const { document: verified, documents } = await verifyOwnedDraft(attempt, true);
       const active = documents.filter(row => row.status === "In Progress");
       if (active.length !== 1 || active[0].documentId !== verified.documentId || active[0].version !== verified.version) {
         const found = active.map(row => `${row.documentId} (version ${row.version})`).join(", ") || "none";
@@ -395,6 +406,38 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         reason: "The browser could not read a valid filing checkpoint. Review Documents and Unsaved Changes.",
       };
     }
+    if (options?.queueCorrection) {
+      return { status: "recovery_required", clientId, documentId: options.queueTarget?.documentId,
+        reason: "Checked refiling requires the SmartCare sandbox launcher." };
+    }
+    if (options?.queueTarget) {
+      const target = options.queueTarget;
+      const documentId = target.documentId;
+      const recovery = (reason: string): SmartCareFilingResult => ({ status: "recovery_required", clientId, documentId, reason });
+      const expectedHash = await hashRows(checkpointRows(target.diagnoses));
+      try {
+        const read = await readOnChart(documentId);
+        if (read.status !== "read" && read.status !== "not_in_progress") {
+          return recovery("The verified Diagnosis Document could not be confirmed.");
+        }
+        const observedDocument = { id: documentId, status: read.document.status };
+        if (read.status === "not_in_progress" || await hashRows(checkpointRows(read.diagnoses)) !== expectedHash) {
+          return { status: "draft_conflict", clientId, documentIds: [documentId], filedJsonConflict: true, observedDocument,
+            reason: "The verified Diagnosis Document differs from the filed rows or unsigned status." };
+        }
+        if (inputHash !== expectedHash) {
+          return { status: "draft_conflict", clientId, documentIds: [documentId], observedDocument,
+            reason: "The selected JSON differs from the verified filing." };
+        }
+        if (!prior?.finished || prior.documentId !== documentId || prior.inputHash !== expectedHash) {
+          return { ...recovery("The browser could not confirm the verified filing checkpoint."), observedDocument };
+        }
+        await verifyCompletedFiling(prior);
+        return { status: "already_filed", clientId, documentId };
+      } catch (error) {
+        return recovery(workflowReason(error, "The verified Diagnosis Document could not be confirmed."));
+      }
+    }
     if (prior) {
       const inputChanged = prior.inputHash !== inputHash;
       try {
@@ -439,18 +482,20 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     const draft = await smartCareInspectDrafts(input, existing, run);
     if (draft.status !== "no_draft" && draft.status !== "matching_draft") return draft;
     const pendingBeforeFiling = run.assignment ? [] : await getPending();
+    const pendingEvidence = options?.queueFiling && pendingBeforeFiling.length
+      ? { pendingItemIds: pendingBeforeFiling.map(item => item.id) } : {};
     if (draft.status === "matching_draft") {
       if (run.assignment && await verifyAssignmentMatch(draft.documentId)) {
         return { status: "already_filed", clientId, documentId: draft.documentId };
       }
       const reason = "Unsigned validation evidence for the matching draft's stored version is unavailable.";
       return {
-        status: "filing_blocked", clientId, matchingDocumentId: draft.documentId,
+        status: "filing_blocked", clientId, matchingDocumentId: draft.documentId, ...pendingEvidence,
         reason: pendingBeforeFiling.length ? `${reason} SmartCare also has pending work that needs review.` : reason,
       };
     }
     if (pendingBeforeFiling.length) {
-      return { status: "filing_blocked", clientId, reason: "SmartCare already has pending work that needs review." };
+      return { status: "filing_blocked", clientId, ...pendingEvidence, reason: "SmartCare already has pending work that needs review." };
     }
     if (run.assignment) run.confirmAssignmentPendingReview(clientId, options?.reviewedAssignmentPending === true);
 
@@ -507,11 +552,12 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     }
 
     function recoveryResult(attempt: Attempt, error: unknown): SmartCareFilingResult {
+      const pendingEvidence = options?.queueFiling && attempt.pendingId ? { pendingItemIds: [attempt.pendingId] } : {};
       if (error instanceof SmartCareContextError) {
-        return { ...error.failure, status: "recovery_required" };
+        return { ...error.failure, status: "recovery_required", ...pendingEvidence };
       }
       return {
-        status: "recovery_required", clientId, documentId: attempt.documentId,
+        status: "recovery_required", clientId, documentId: attempt.documentId, ...pendingEvidence,
         ...(error instanceof PendingReview ? { pendingReviewId: error.pendingId } : {}),
         reason: workflowReason(error, "The filing state could not be confirmed."),
       };

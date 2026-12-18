@@ -39,7 +39,6 @@ declare var smartCareReadback: (input?: SmartCareReadbackInput | null) => Promis
 
 type SmartCareRequestFailure = import("./smartcare-api.mjs").SmartCareRequestFailure;
 type SmartCareOperation = import("./smartcare-api.mjs").SmartCareOperation;
-type SmartCareTransportOperation = Exclude<SmartCareOperation, "pending_delete">;
 type SmartCareFilingWrite = "draft_new" | "grid_delete" | "grid_insert" | "autosave" | "unsigned_save";
 type SmartCareDocumentsOperation = "documents_list" | "documents_page" | "document_editor";
 type SmartCareChartReadOperation = SmartCareDocumentsOperation | "pending_list" | "pending_editor";
@@ -129,7 +128,7 @@ var startSmartCareRun = (() => {
   const documentsOperations = ["documents_list", "documents_page", "document_editor"] as const;
   const chartReadOperations = [...documentsOperations, "pending_list", "pending_editor"] as const;
   const filingWrites = ["draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save"] as const;
-  const assignmentOperations: readonly SmartCareTransportOperation[] = [
+  const assignmentOperations: readonly SmartCareOperation[] = [
     "catalog_lookup", ...documentsOperations, "pending_editor", ...filingWrites, "unsigned_validation", "draft_delete",
   ];
   const supportedOperations: readonly SmartCareOperation[] = ["catalog_lookup", ...chartReadOperations, "draft_delete"];
@@ -161,7 +160,7 @@ var startSmartCareRun = (() => {
     "historyId", "gridSourceFilter", "FormSectionGroupId",
   ];
   const documentFields = ["ajaxRequest", "historyId", "requestParametersValues"];
-  const operations: Readonly<Record<SmartCareTransportOperation, SmartCareOperationContract>> = {
+  const operations: Readonly<Record<SmartCareOperation, SmartCareOperationContract>> = {
     catalog_lookup: {
       path: "/ICD10Diagnosis/GenericHandlers/ICDTenDiagnosisDocumentHandler.ashx",
       fields: ["requestParametersValues"], effect: "read",
@@ -302,7 +301,7 @@ var startSmartCareRun = (() => {
 
     function permitsOperation(account: SmartCareDeploymentApproval["accounts"][string], clientId: string, operation: SmartCareOperation) {
       return assignment
-        ? operation !== "pending_delete" && assignmentOperations.includes(operation)
+        ? assignmentOperations.includes(operation)
         : isApprovedOperation(account, clientId, operation);
     }
 
@@ -315,7 +314,6 @@ var startSmartCareRun = (() => {
     }
 
     function isApprovedOperation(account: SmartCareDeploymentApproval["accounts"][string], clientId: string, operation: SmartCareOperation) {
-      if (operation === "pending_delete" || operation === "unsigned_validation") return false;
       if (!supportedOperations.includes(operation) || !Object.hasOwn(operations, operation) ||
           !Object.hasOwn(account.operationEvidence, operation)) return false;
       if (isChartReadOperation(operation)) {
@@ -380,7 +378,7 @@ var startSmartCareRun = (() => {
     }
 
     async function dispatch(
-      clientId: string, operation: SmartCareTransportOperation, fields: Record<string, string>,
+      clientId: string, operation: SmartCareOperation, fields: Record<string, string>,
       recordReceipt?: (text: string) => void | Promise<void>,
     ) {
       const { deployment } = requireOperation(clientId, operation);
@@ -667,11 +665,12 @@ var startSmartCareRun = (() => {
     }
 
     async function readChartDocuments(
-      clientId: string, allDates: boolean, documentId?: string, filingAttempt?: string,
+      clientId: string, allDates: boolean, documentId?: string, filingAttempt?: string, reuseVerifiedListing = false,
     ): Promise<Extract<SmartCareReadbackResult, { status: "listed" | "not_in_list_response" | "not_in_progress" | "read" }>> {
       verifiedRestoreTarget = undefined;
       const listing = allDates ? "documents_page" : "documents_list";
-      const documents = await listChartDocuments(clientId, allDates);
+      const documents = allDates && documentId && reuseVerifiedListing && latestDocuments
+        ? latestDocuments : await listChartDocuments(clientId, allDates);
       requireOperation(clientId, listing);
       if (!documentId) return { status: "listed", clientId, documents: [...documents.values()] };
       const entry = documents.get(documentId);
@@ -761,7 +760,7 @@ var startSmartCareRun = (() => {
 
     function requireFiling(clientId: string) {
       for (const operation of assignment ? assignmentOperations :
-        (Object.keys(operations) as SmartCareTransportOperation[]).filter(operation => operation !== "unsigned_validation")) {
+        (Object.keys(operations) as SmartCareOperation[]).filter(operation => operation !== "unsigned_validation")) {
         requireOperation(clientId, operation);
       }
       requireSavedOwnershipEvidence(clientId);
@@ -1161,7 +1160,6 @@ function smartCareSessionExpired(text: string) {
   }
 }
 
-// Compile with npm run build, then paste dist/smartcare-readback.js into the training app console.
 globalThis.smartCareReadback = input => {
   if (!globalThis.document || !globalThis.location) {
     return Promise.resolve({ status: "invalid_input", reason: "Run readback in the SmartCare browser tab." });
@@ -1170,7 +1168,7 @@ globalThis.smartCareReadback = input => {
 };
 
 async function readSmartCare(
-  input: SmartCareReadbackInput | null | undefined, run: SmartCareRun, filingAttempt?: string,
+  input: SmartCareReadbackInput | null | undefined, run: SmartCareRun, filingAttempt?: string, reuseVerifiedListing = false,
 ): Promise<SmartCareReadbackResult> {
   const { clientId, documentId, diagnoses, allDates } = input ?? {};
   const id = String(clientId ?? "");
@@ -1187,7 +1185,7 @@ async function readSmartCare(
   }
 
   try {
-    const result = await run.readChartDocuments(id, Boolean(allDates), targetDocument, filingAttempt);
+    const result = await run.readChartDocuments(id, Boolean(allDates), targetDocument, filingAttempt, reuseVerifiedListing);
     if (result.status !== "read" || !diagnoses) return result;
     const { document, diagnoses: rows } = result;
     const match = rows.length === diagnoses.length && rows.every((actual, index) => {

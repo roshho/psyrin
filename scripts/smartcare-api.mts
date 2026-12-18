@@ -21,7 +21,7 @@ export type SmartCareCatalogResult = {
 export type SmartCareOperation =
   | "catalog_lookup" | "documents_list" | "documents_page" | "document_editor" | "pending_editor"
   | "pending_list" | "draft_new" | "grid_delete" | "grid_insert" | "autosave" | "unsigned_save"
-  | "unsigned_validation" | "pending_delete" | "draft_delete";
+  | "unsigned_validation" | "draft_delete";
 
 type SmartCareRequestDiagnostic = {
   reason: string;
@@ -40,7 +40,7 @@ export type SmartCareFilingResult = (
   | { status: "filing_failed"; clientId: string; reason: string }
   | { status: "recovery_required"; clientId: string; documentId?: string; pendingReviewId?: string; reason: string }
   | ({ status: "recovery_required"; clientId?: never; documentId?: never; pendingReviewId?: never } & SmartCareRequestDiagnostic)
-) & { checkpointChanges?: string[] };
+) & { checkpointChanges?: string[]; pendingItemIds?: string[] };
 
 export type SmartCarePhase = "preflight" | "check_chart" | "recovery" | "stage" | "save" | "verify";
 export type SmartCareTiming = {
