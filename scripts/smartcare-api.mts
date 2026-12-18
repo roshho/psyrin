@@ -53,6 +53,8 @@ export type SmartCareTiming = {
 
 export type SmartCareFilingOptions = {
   confirmedDiscardedPendingId?: string;
+  // The sandbox runner does not request the account-wide Unsaved Changes list.
+  reviewedAssignmentPending?: boolean;
   onTiming?: (timing: SmartCareTiming) => void;
 };
 

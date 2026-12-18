@@ -2,7 +2,7 @@
   "name": "psyrin",
   "private": true,
   "scripts": {
-    "build": "tsc --project tsconfig.json --declaration && tsc --project tsconfig.api.json && tsc --project tsconfig.panel.json",
+    "build": "tsc --project tsconfig.json --declaration && tsc --project tsconfig.api.json && tsc --project tsconfig.panel.json && node scripts/build-smartcare-launcher.mjs",
     "typecheck": "tsc --project tsconfig.json --noEmit",
     "test": "npm run build && node --test tests/*.test.cjs"
   },
