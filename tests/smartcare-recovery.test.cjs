@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, loadPanel, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
+const { openTab, legacyApproval, loadPanel, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
   require("./helpers/smartcare-browser.cjs");
 
 const clientId = "14815";
@@ -133,7 +133,7 @@ function trainingFixture(t) {
         fixture.afterResponse?.(operation, browser);
         return { url: url.href, status: 200, ok: true, text: async () => data };
       },
-    }, timestamp);
+    }, { timestamp, approval: legacyApproval });
     activeTab = browser;
     return browser;
   }
@@ -478,7 +478,8 @@ test("an authentication failure during saved-draft readback leaves the attempt a
   const result = await browser.smartCareFile(diagnosisFile(diagnoses));
 
   assert.equal(result.status, "recovery_required");
-  assert.match(result.reason, /sign-in or active-session warning/);
+  assert.equal(result.reason, "SmartCare rejected the browser session.");
+  assert.equal(result.operation, "document_editor");
   assert.equal(result.documentId, "701");
   const stored = await browser.smartCareReadback({ clientId, documentId: "701", diagnoses, allDates: true });
   assert.equal(stored.status, "verified");
@@ -695,7 +696,7 @@ test("failed validation rolls back the new draft and independently checks both s
   const failed = await browser.smartCareFile(diagnosisFile(diagnoses));
 
   assert.equal(failed.status, "filing_failed");
-  assert.match(failed.reason, /scratch diagnosis failed validation/);
+  assert.equal(failed.reason, "SmartCare did not establish successful unsigned validation.");
   const deletion = fixture.events.indexOf("deletedocument");
   assert.ok(fixture.events.includes("update") && deletion > fixture.events.indexOf("update"));
   const restorationChecks = fixture.events.slice(deletion + 1);
@@ -937,7 +938,7 @@ test("an explicit validation rejection with no saved draft or remaining autosave
   const result = await browser.smartCareFile(diagnosisFile(diagnoses));
 
   assert.equal(result.status, "filing_failed");
-  assert.match(result.reason, /Validation rejected the new draft/);
+  assert.equal(result.reason, "SmartCare did not establish successful unsigned validation.");
   const listed = await browser.smartCareReadback({ clientId, allDates: true });
   assert.deepEqual(structuredClone(listed.documents), [signed]);
   assert.equal(fixture.pending.size, 0);

@@ -1,4 +1,5 @@
 type SmartCarePreflightResult = import("./smartcare-api.mjs").SmartCarePreflightResult;
+type SmartCareCatalogResult = import("./smartcare-api.mjs").SmartCareCatalogResult;
 type SmartCareFilingInput = import("./smartcare-api.mjs").SmartCareFilingInput;
 
 type SmartCareFilingSource = { file: Blob | undefined } | { input: unknown };
@@ -22,19 +23,18 @@ type SmartCarePreparedInput = SmartCareFilingInput & {
   mappings: Map<string, SmartCareCatalogMapping>;
 };
 
-declare var smartCarePreflight: (file?: Blob) => Promise<SmartCarePreflightResult>;
+declare var smartCarePreflight: (file?: Blob) => Promise<SmartCarePreflightResult | SmartCareCatalogResult>;
 declare var smartCarePrepare: (
-  source: SmartCareFilingSource, trace?: SmartCareTrace,
+  source: SmartCareFilingSource, run: SmartCareRun,
 ) => Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
 declare var smartCareInspectDrafts: (
-  input: SmartCareFilingInput, documents: SmartCareDocument[], trace?: SmartCareTrace,
+  input: SmartCareFilingInput, documents: SmartCareDocument[], run: SmartCareRun,
 ) => Promise<SmartCareDraftInspection>;
 
 var smartCareDiagnosisTypes = new Map([["Primary", 140], ["Additional", 142], ["Provisional", 141]]);
 var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], ["Low", 150], ["Medium", 151], ["High", 152]]);
 
 (() => {
-  const catalogPath = "/AppleseedSmartcareTrain/ICD10Diagnosis/GenericHandlers/ICDTenDiagnosisDocumentHandler.ashx";
   // These pairs occur in scratch document 346567, which SmartCare validated while In Progress.
   const scratchMappings = new Map<string, readonly [number, string]>([
     ["F33.1", [69991, "16264901000119109"]],
@@ -42,7 +42,11 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
     ["Z59.00", [74477, "105526001"]],
   ]);
 
-  globalThis.smartCarePrepare = async function smartCarePrepare(source, trace) {
+  globalThis.smartCarePrepare = (source, run) => prepare(source, run, "filing");
+
+  async function prepare(source: SmartCareFilingSource, run: SmartCareRun, mode: "filing"): Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
+  async function prepare(source: SmartCareFilingSource, run: SmartCareRun, mode: "preflight"): Promise<SmartCarePreflightResult | SmartCarePreparedInput | SmartCareCatalogResult>;
+  async function prepare(source: SmartCareFilingSource, run: SmartCareRun, mode: "filing" | "preflight") {
     let input: SmartCareFilingInput;
     try {
       if ("file" in source) {
@@ -63,29 +67,41 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
 
     const { clientId } = input;
     try {
-      if (typeof globalThis.smartCareReadback !== "function") {
-        return { status: "preflight_failed", reason: "Load smartcare-readback.js before smartcare-preflight.js." };
+      run.requireOperation(clientId, "catalog_lookup");
+      if (mode === "filing") run.requireFiling(clientId);
+      let documents: SmartCareDocument[] | undefined;
+      if (mode === "filing" || (run.permits(clientId, "documents_list") && run.permits(clientId, "documents_page"))) {
+        const list = await readSmartCare({ clientId, allDates: true }, run);
+        if (list.status !== "listed") return reportReadbackFailure(list, clientId);
+        documents = list.documents;
       }
 
-      const context = smartCareContext();
-      const list = await globalThis.smartCareReadback({ clientId, allDates: true }, trace);
-      if (list.status !== "listed") return reportReadbackFailure(list, clientId);
-
-      const catalog = await checkCatalog(input, context, trace);
+      const catalog = await checkCatalog(input, run);
       if (!(catalog instanceof Map)) return catalog;
-      return { status: "prepared", ...input, documents: list.documents, mappings: catalog };
+      if (documents) return { status: "prepared" as const, ...input, documents, mappings: catalog };
+      return {
+        status: "catalog_resolved" as const,
+        mappings: [...catalog].map(([icd10, mapping]) => ({
+          icd10, ICD10CodeId: mapping.ICD10CodeId,
+          SNOMEDCTCode: mapping.SNOMEDCTCode, SNOMEDCTCodeId: mapping.SNOMEDCTCodeId,
+        })),
+      };
     } catch (error) {
-      if (error instanceof SmartCareContextError) return { status: error.status, clientId, reason: error.message };
-      return { status: "preflight_failed", reason: "An unexpected error prevented SmartCare preflight from completing." };
+      if (error instanceof SmartCareContextError) return error.failure;
+      return { status: "preflight_failed" as const, reason: "An unexpected error prevented SmartCare preflight from completing." };
     }
-  };
+  }
 
   globalThis.smartCarePreflight = async function smartCarePreflight(file) {
-    const prepared = await smartCarePrepare({ file });
+    if (!globalThis.document || !globalThis.location || typeof startSmartCareRun !== "function") {
+      return { status: "preflight_failed", reason: "Open the SmartCare browser tab and load smartcare-readback.js before preflight." };
+    }
+    const run = startSmartCareRun("preflight");
+    const prepared = await prepare({ file }, run, "preflight");
     if (prepared.status !== "prepared") return prepared;
     const { clientId, documents } = prepared;
     try {
-      const draft = await smartCareInspectDrafts(prepared, documents);
+      const draft = await smartCareInspectDrafts(prepared, documents, run);
       if (draft.status === "no_draft") {
         return {
           status: "filing_blocked",
@@ -105,7 +121,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
     }
   };
 
-  globalThis.smartCareInspectDrafts = async function smartCareInspectDrafts({ clientId, diagnoses }, documents, trace) {
+  globalThis.smartCareInspectDrafts = async function smartCareInspectDrafts({ clientId, diagnoses }, documents, run) {
     const candidates = documents.filter(document => document.status === "In Progress");
     const draft = candidates[0];
     if (!draft) return { status: "no_draft" };
@@ -114,7 +130,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
       return { status: "draft_conflict", clientId, documentIds, reason: "Multiple In Progress drafts were returned." };
     }
 
-    const readback = await smartCareReadback({ clientId, documentId: draft.documentId, diagnoses, allDates: true }, trace);
+    const readback = await readSmartCare({ clientId, documentId: draft.documentId, diagnoses, allDates: true }, run);
     if (readback.status === "mismatch") {
       return { status: "draft_conflict", clientId, documentIds, reason: "The saved draft differs from the requested diagnoses." };
     }
@@ -161,24 +177,14 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
 
   async function checkCatalog(
     { clientId, diagnoses }: SmartCareFilingInput,
-    context: ReturnType<typeof smartCareContext>, trace?: SmartCareTrace,
+    run: SmartCareRun,
   ): Promise<SmartCarePreflightResult | Map<string, SmartCareCatalogMapping>> {
     const mappings = new Map<string, SmartCareCatalogMapping>();
-    const url = new URL(catalogPath, location.origin);
 
     for (const icd10 of new Set(diagnoses.map(row => row.icd10))) {
-      const requestParametersValues = [
-        "CustomAction=TypeSearchICDKeyword",
-        "DXSearchPreference1=0",
-        "DXSearchPreference2=0",
-        "DXSearchPreference3=0",
-        "SearchType=ICDCode",
-        `SearchKeyWord=${icd10}`,
-      ].join("^");
       let json: unknown;
       try {
-        const responseText = await smartCarePost(url, { requestParametersValues },
-          () => assertSmartCareContext(context, clientId, "catalog lookup"), { trace });
+        const responseText = await run.lookupCatalog(clientId, icd10);
         json = JSON.parse(responseText);
       } catch (error) {
         if (error instanceof SmartCareContextError) throw error;
@@ -201,12 +207,14 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
         return { status: "catalog_ambiguous", clientId, icd10, reason: "No verified mapping could be selected for the exact code." };
       }
       const mapping = recordedMatch || only;
-      if (typeof mapping.SNOMEDCTCode !== "string" || !Number.isSafeInteger(mapping.SNOMEDCTCodeId) ||
+      if (typeof mapping.SNOMEDCTCode !== "string" || !/^[1-9]\d*$/.test(mapping.SNOMEDCTCode) ||
+          !Number.isSafeInteger(mapping.SNOMEDCTCodeId) || mapping.SNOMEDCTCodeId < 1 ||
           typeof mapping.SNOMEDCTDescription !== "string" || typeof mapping.DSMDescription !== "string" ||
           !["Y", "N"].includes(mapping.Billable)) {
         return { status: "preflight_failed", clientId, icd10, reason: "The selected SmartCare catalog entry is incomplete." };
       }
-      mappings.set(icd10, mapping);
+      const { ICD10CodeId, SNOMEDCTCode, SNOMEDCTCodeId, SNOMEDCTDescription, DSMDescription, Billable } = mapping;
+      mappings.set(icd10, { ICD10CodeId, SNOMEDCTCode, SNOMEDCTCodeId, SNOMEDCTDescription, DSMDescription, Billable });
     }
     return mappings;
   }
@@ -223,9 +231,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
   }
 
   function reportReadbackFailure(result: SmartCareReadbackResult, clientId: string): SmartCarePreflightResult {
-    if (result.status === "session_unavailable" || result.status === "wrong_client") {
-      return { status: result.status, clientId, reason: result.reason };
-    }
+    if ("operation" in result) return result;
     if (result.status === "not_in_list_response" || result.status === "not_in_progress") {
       const documentId = result.status === "not_in_progress" ? result.document.documentId : result.documentId;
       return {

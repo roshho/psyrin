@@ -1,15 +1,70 @@
 const assert = require("node:assert/strict");
 const { webcrypto } = require("node:crypto");
-const { readFileSync } = require("node:fs");
-const { resolve } = require("node:path");
+const { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
 
 const location = new URL("https://smartcare.example/AppleseedSmartcareTrain/BasePages/Application.aspx");
-const scripts = ["readback", "preflight", "file"].map(name => {
-  const filename = resolve(__dirname, `../../dist/smartcare-${name}.js`);
-  return new vm.Script(readFileSync(filename, "utf8"), { filename });
-});
+const dist = resolve(__dirname, "../../dist");
+const approvalsByTab = new WeakMap();
+const legacyOperations = [
+  "catalog_lookup", "documents_list", "documents_page", "document_editor", "pending_editor",
+  "pending_list", "draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save",
+  "unsigned_validation", "pending_delete", "draft_delete",
+];
+
+function simulatedAccount(clientIds, operations) {
+  return {
+    role: "Synthetic restricted operator",
+    sessionEvidence: "Simulated server binds this account and role to the test clinic and charts.",
+    clientIds,
+    operationEvidence: Object.fromEntries(operations.map(operation => [operation, "Simulated server contract"])),
+  };
+}
+
+const catalogApproval = {
+  origin: location.origin,
+  applicationBase: "/AppleseedSmartcareTrain",
+  environment: "training",
+  clinic: "Synthetic clinic",
+  validUntil: "2099-01-01T00:00:00.000Z",
+  accounts: { 81: simulatedAccount(["4101"], ["catalog_lookup"]) },
+};
+
+const legacyApproval = {
+  ...catalogApproval,
+  accounts: {
+    1: simulatedAccount(["14815", "14824", "14838", "14840", "14873"], legacyOperations),
+    2: simulatedAccount(["14815"], legacyOperations),
+    51: simulatedAccount(["14824"], legacyOperations),
+  },
+};
+
+function sourceFor(filename, approval) {
+  const source = readFileSync(filename, "utf8");
+  if (!approval) return source;
+  // Install static evidence only in the isolated test artifact, before any page code is evaluated.
+  const enrollment = "const approvedDeployments = [];";
+  assert.ok(source.includes(enrollment), "The build must ship with an empty deployment policy.");
+  const configured = source.replace(enrollment, `const approvedDeployments = ${JSON.stringify([approval])};`);
+  if (approval !== legacyApproval) return configured;
+  const support = 'const supportedOperations = ["catalog_lookup"];';
+  assert.ok(configured.includes(support), "Only catalog lookup is supported in the shipped artifacts.");
+  return configured.replace(support, `const supportedOperations = ${JSON.stringify(legacyOperations)};`);
+}
+
+async function loadModule(t, approval) {
+  const directory = mkdtempSync(join(tmpdir(), "psyrin-api-test-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const api = "smartcare-api.mjs";
+  const core = "smartcare-core.js";
+  copyFileSync(join(dist, api), join(directory, api));
+  writeFileSync(join(directory, core), sourceFor(join(dist, core), approval));
+  return import(pathToFileURL(join(directory, api)).href);
+}
 
 function escapeHtml(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;")
@@ -52,23 +107,27 @@ function editor(document, clientId) {
     <table>${rows.join("")}</table>`;
 }
 
-function openTab(t, globals, timestamp = "training-tab") {
+function openTab(t, globals, { timestamp = "training-tab", approval, address = location.href } = {}) {
   const window = new JSDOM(hiddenInput("ctl00_hiddenFieldHistoryXML", "<History/>") +
-    hiddenInput("BrowserWindowTimeStamp", timestamp), { url: location.href }).window;
+    hiddenInput("BrowserWindowTimeStamp", timestamp), { url: address }).window;
   t.after(() => window.close());
   const tab = vm.createContext({
-    location, URL, URLSearchParams, AbortSignal, Blob, TextEncoder, performance, crypto: webcrypto,
+    location: window.location, URL, URLSearchParams, AbortSignal, Blob, TextEncoder, performance, crypto: webcrypto,
     document: window.document, DOMParser: window.DOMParser, XMLSerializer: window.XMLSerializer,
     localStorage: window.localStorage,
     ...globals,
   });
-  for (const script of scripts) script.runInContext(tab);
+  for (const name of ["readback", "preflight", "file"]) {
+    const filename = join(dist, `smartcare-${name}.js`);
+    new vm.Script(sourceFor(filename, name === "readback" ? approval : undefined), { filename }).runInContext(tab);
+  }
+  approvalsByTab.set(tab, approval);
   return tab;
 }
 
 function loadPanel(tab) {
-  const filename = resolve(__dirname, "../../dist/smartcare.js");
-  new vm.Script(readFileSync(filename, "utf8"), { filename }).runInContext(tab);
+  const filename = join(dist, "smartcare.js");
+  new vm.Script(sourceFor(filename, approvalsByTab.get(tab)), { filename }).runInContext(tab);
   const panel = tab.document.getElementById("psyrin-smartcare-panel").shadowRoot;
   const dialog = panel.querySelector("dialog");
   // JSDOM has no dialog top layer. Track the modal lifecycle in the fixture.
@@ -98,4 +157,7 @@ function parseDiagnosisRow(tab, form) {
   };
 }
 
-module.exports = { openTab, loadPanel, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow };
+module.exports = {
+  openTab, loadPanel, loadModule, catalogApproval, legacyApproval,
+  hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
+};
