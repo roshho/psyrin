@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { redactionDetails } = require("./helpers/smartcare-redaction.cjs");
 const { openTab, legacyApproval, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
   receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor } =
   require("./helpers/smartcare-browser.cjs");
@@ -331,7 +332,7 @@ for (const kind of ["all-date list", "editor"]) {
     assert.deepEqual(Object.keys(result).sort(), ["operation", "phase", "reason", "runRef", "status"]);
     assert.equal(result.reason, "SmartCare did not confirm the authorized response scope.");
     assert.equal(timing.finished, true);
-    assert.doesNotMatch(JSON.stringify(timing), /14838|Z99\.8|Other synthetic clinic/);
+    assert.doesNotMatch(redactionDetails(timing), /14838|Z99\.8|Other synthetic clinic/);
     assert.equal(chart.reads.at(-1).kind, kind);
     assert.ok(!chart.reads.some(read => read.kind === "pending list"));
     assert.deepEqual(chart.writes, []);
@@ -544,7 +545,7 @@ test("a new-draft acknowledgement for another clinic stops before staging or cle
   assert.equal(result.operation, "draft_new");
   assert.deepEqual(chart.writes.map(write => write.action), ["new"]);
   assert.deepEqual(chart.records().chartDiagnoses, [chartDiagnosis]);
-  assert.doesNotMatch(JSON.stringify([result, chart.journal()]), /Other synthetic clinic/);
+  assert.doesNotMatch(redactionDetails([result, chart.journal()]), /Other synthetic clinic/);
 });
 
 for (const [kind, expectedOperation, mutate, actions] of [
@@ -565,7 +566,7 @@ for (const [kind, expectedOperation, mutate, actions] of [
     assert.deepEqual(chart.writes.map(write => write.action), actions);
     assert.deepEqual(chart.records().chartDiagnoses, [chartDiagnosis]);
     assert.deepEqual(chart.records().pending, []);
-    assert.doesNotMatch(JSON.stringify([result, chart.journal()]), /Training User|newAuhorId|"-88"/);
+    assert.doesNotMatch(redactionDetails([result, chart.journal()]), /Training User|newAuhorId|"-88"/);
   });
 }
 
@@ -617,7 +618,7 @@ test("a mixed-chart pending response after autosave stops before save or restora
   const journal = chart.journal();
   assert.equal(journal.length, 1);
   assert.equal(JSON.parse(journal[0][1]).pendingId, "223");
-  assert.doesNotMatch(JSON.stringify({ result, timing, journal }), /783174|783175|783176/);
+  assert.doesNotMatch(redactionDetails({ result, timing, journal }), /783174|783175|783176/);
 });
 
 const signedDocument = {
