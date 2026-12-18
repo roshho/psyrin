@@ -246,21 +246,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       }, recordReceipt);
     }
 
-    async function getPending() {
-      const result = parseSmartCareObject(await post("pending_list"));
-      if (result.Error || typeof result.UnsavedChangeHTML !== "string") throw new SmartCareWorkflowError("The SmartCare pending list could not be confirmed.");
-      if (result.UnsavedChangeHTML === "" && result.UnsavedChangeId === 0) return [];
-      const page = parseSmartCareHtml(result.UnsavedChangeHTML);
-      const entries = [...page.querySelectorAll("a[href], [onclick]")];
-      if (entries.length === 0) throw new SmartCareWorkflowError("SmartCare returned unrecognized pending work.");
-      return entries.map(element => {
-        const handler = element.getAttribute("onclick") ?? "";
-        const match = handler.match(/^OpenUnsavedChangesDocument\(\s*\d+,\s*(\d+),\s*unescape\('[^']*'\),\s*\d+,\s*unescape\('[^']*'\),\s*(\d+),\s*(\d+),\s*\d+,\s*unescape\('[^']*'\),\s*\d+,\s*(\d+),\s*(\d+)(?:,\s*'[^']*',\s*unescape\('([^']*)'\))?/);
-        if (!match) throw new SmartCareWorkflowError("SmartCare returned an unrecognized pending item.");
-        const [, screen, client, selectedClient, id, documentId, encodedFilters] = match;
-        const token = encodedFilters?.match(/(?:^|%5E)(?:%23text%3D)?PsyrinFilingAttempt%3D([a-f0-9-]+)(?:%5E|$)/i)?.[1];
-        return { screen, client, selectedClient, id, documentId, token };
-      });
+    function getPending() {
+      return run.readChartPending(clientId);
     }
 
     function writeAttempt(attempt: Attempt) {
@@ -341,23 +328,19 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     type PendingItem = Awaited<ReturnType<typeof getPending>>[number];
 
     function matchesPendingIdentity(item: PendingItem, attempt: Attempt) {
-      return item.id === attempt.pendingId && item.screen === "978" && item.client === clientId &&
-        item.selectedClient === clientId && item.documentId === "0" && !attempt.documentId;
+      return item.id === attempt.pendingId && item.screen === "978" && item.documentId === "0" && !attempt.documentId;
     }
 
     async function verifyPending(item: PendingItem, token: string, expectedHash: string) {
-      if (item.token !== token || item.screen !== "978" || item.client !== clientId || item.selectedClient !== clientId) {
+      if (item.token !== token || item.screen !== "978") {
         throw new SmartCareWorkflowError("The pending item does not match the filing reference.");
       }
-      const { diagnoses } = await readSmartCareDiagnosisEditor(run, clientId, item.documentId, item.id);
-      if (await hashRows(checkpointRows(diagnoses)) !== expectedHash) {
+      const diagnoses = await run.readPendingEditor(clientId, item);
+      const actualHash = await hashRows(checkpointRows(diagnoses));
+      run.requireOperation(clientId, "pending_editor");
+      if (actualHash !== expectedHash) {
         throw new SmartCareWorkflowError("The pending item's ordered diagnosis rows differ from the recorded rows.");
       }
-    }
-
-    async function discardPending(item: PendingItem, token: string, expectedHash: string) {
-      await verifyPending(item, token, expectedHash);
-      await post("pending_delete", { UnsavedChangeId: item.id });
     }
 
     async function amendmentCatalog(rows: CheckpointRow[]) {
@@ -393,7 +376,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         throw new SmartCareWorkflowError("The saved draft or the rest of the chart changed during correction.");
       }
       if (pending.length && (pending.length !== 1 || item.documentId !== documentId || item.token !== amendment.token ||
-          item.screen !== "978" || item.client !== clientId || item.selectedClient !== clientId ||
+          item.screen !== "978" ||
           (amendment.pendingId && amendment.pendingId !== item.id))) {
         throw new SmartCareWorkflowError("SmartCare has pending work that cannot be attributed to this correction.");
       }
@@ -425,14 +408,10 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         return advanceAmendment(attempt, originalCatalog);
       }
       if (item && amendment.phase === "autosave") {
-        const { metadata, diagnoses: staged } = await readSmartCareDiagnosisEditor(
-          run, clientId, documentId, item.id,
-        );
-        const dataset = smartCareEditorDataset(metadata.PageDataSetXml);
+        const { dataset, author, status, concurrent, diagnoses: staged } =
+          await run.openPendingDraftForCorrection(clientId, item, current.version);
         const authorId = dataset?.querySelector("Documents > AuthorId")?.textContent ?? "";
-        const author = metadata.ObjectDocumentInformation?.Author;
-        if (metadata.UnsavedConcurrency !== "False" ||
-            metadata.ObjectDocumentInformation?.CurrentVersionStatusName !== "In Progress" ||
+        if (concurrent || status !== "In Progress" ||
             smartCareDraftRevision(dataset, documentId) !== amendment.revision ||
             await hashRows(checkpointRows(staged)) !== rowsHash || !/^[1-9]\d*$/.test(authorId) ||
             typeof author !== "string" || !author || author.includes("^")) {
@@ -540,7 +519,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         const changed = documents.filter(row => !baseline.some(([id, status, version]) =>
           id === row.documentId && status === row.status && version === row.version));
         const saved = changed.map(row => `${row.documentId} (${row.status}, version ${row.version})`).join(", ");
-        const pending = (await getPending()).filter(item => item.client === clientId).map(item => item.id).join(", ");
+        const pending = (await getPending()).map(item => item.id).join(", ");
         return `${reason} New or changed Diagnosis Document entries: ${saved || "none"}.` +
           ` Unsaved Changes items on this chart: ${pending || "none"}. These observations are for operator review.`;
       } catch (error) {
@@ -577,8 +556,9 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
             throw new PendingReview(item.id,
               `Unsaved Changes identifies pending item ${item.id}, but its contents or version could not be confirmed. Review the item before discarding it.`);
           }
+          await verifyPending(item, attempt.autosaveToken, attempt.inputHash);
           writeAttempt({ ...attempt, restoring: true });
-          await discardPending(item, attempt.autosaveToken, attempt.inputHash);
+          await post("pending_delete", { UnsavedChangeId: item.id });
         } else {
           throw new SmartCareWorkflowError("The pending work cannot be attributed safely to this filing.");
         }
@@ -725,7 +705,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       writeAttempt({ ...attempt, documentVersion: verified.version, documentRevision: verified.revision, finished: true });
       return { status: "filed", clientId, documentId: attempt.documentId };
     } catch (error) {
-      if (error instanceof SmartCareContextError || error instanceof CheckpointWriteError || attempt.validationPassed) {
+      if (error instanceof SmartCareContextError || error instanceof SmartCarePendingReadError ||
+          error instanceof CheckpointWriteError || attempt.validationPassed) {
         return recoveryResult(attempt, error);
       }
       try {

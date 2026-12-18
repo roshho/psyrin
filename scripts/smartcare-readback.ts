@@ -40,10 +40,13 @@ declare var smartCareReadback: (input?: SmartCareReadbackInput | null) => Promis
 type SmartCareRequestFailure = import("./smartcare-api.mjs").SmartCareRequestFailure;
 type SmartCareOperation = import("./smartcare-api.mjs").SmartCareOperation;
 type SmartCareDocumentsOperation = "documents_list" | "documents_page" | "document_editor";
-type SmartCareDocumentsEvidence = Readonly<{
+type SmartCareChartReadOperation = SmartCareDocumentsOperation | "pending_list" | "pending_editor";
+type SmartCareChartReadEvidence = Readonly<{
   serverScope: string;
   clinicIdentity: "server_scope" | "metadata";
 }>;
+type SmartCarePendingListEvidence = SmartCareChartReadEvidence & Readonly<{ clientId: string }>;
+type SmartCarePendingItem = Readonly<{ screen: string; id: string; documentId: string; token?: string }>;
 
 var SmartCareContextError = class extends Error {
   constructor(readonly failure: SmartCareRequestFailure) {
@@ -52,6 +55,7 @@ var SmartCareContextError = class extends Error {
 };
 
 var SmartCareResponseError = class extends Error {};
+var SmartCarePendingReadError = class extends SmartCareResponseError {};
 
 function smartCareContext() {
   return {
@@ -76,7 +80,8 @@ type SmartCareDeploymentApproval = Readonly<{
     sessionEvidence: string;
     clientIds: readonly string[];
     operationEvidence: Readonly<Partial<{
-      [Operation in SmartCareOperation]: Operation extends SmartCareDocumentsOperation ? SmartCareDocumentsEvidence : string;
+      [Operation in SmartCareOperation]: Operation extends "pending_list" ? SmartCarePendingListEvidence :
+        Operation extends SmartCareChartReadOperation ? SmartCareChartReadEvidence : string;
     }>>;
   }>>;
 }>;
@@ -95,9 +100,15 @@ var startSmartCareRun = (() => {
   // Enrollment requires independent evidence and integration-owner review. See docs/smartcare-request-inventory.md.
   const approvedDeployments: readonly SmartCareDeploymentApproval[] = [];
   const documentsOperations = ["documents_list", "documents_page", "document_editor"] as const;
-  const supportedOperations: readonly SmartCareOperation[] = ["catalog_lookup", ...documentsOperations];
+  const chartReadOperations = [...documentsOperations, "pending_list", "pending_editor"] as const;
+  const supportedOperations: readonly SmartCareOperation[] = ["catalog_lookup", ...chartReadOperations];
   const maxDocumentsPages = 100;
   const icd10Pattern = /^[A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?$/;
+  const pendingLink = new RegExp(
+    String.raw`^\s*OpenUnsavedChangesDocument\(\s*\d+,\s*([1-9]\d*),\s*unescape\('[^']*'\),\s*\d+,\s*unescape\('[^']*'\),` +
+    String.raw`\s*(\d+),\s*(\d+),\s*(0|[1-9]\d*),\s*unescape\('[^']*'\),\s*\d+,\s*([1-9]\d*),\s*(0|[1-9]\d*)` +
+    String.raw`(?:,\s*'[^']*',\s*unescape\('([^']*)'\))?\s*\)\s*;?\s*$`,
+  );
   const screenQuery = { scId: "978", isExternalURL: "false", isPopUp: "False" };
   const screenFields = [
     "ajaxRequest", "TabIndex", "historyId", "containerChanged",
@@ -170,6 +181,8 @@ var startSmartCareRun = (() => {
   return function startSmartCareRun(phase: SmartCarePhase, trace?: SmartCareTrace) {
     const context = Object.freeze(smartCareContext());
     const runRef = globalThis.crypto?.randomUUID?.();
+    let verifiedAllDates = false;
+    let lastPending: readonly SmartCarePendingItem[] = [];
     const page = new URL(location.href);
     const deployment = approvedDeployments.find(approval =>
       approval.environment === "training" && page.protocol === "https:" && !page.username && !page.password &&
@@ -190,7 +203,7 @@ var startSmartCareRun = (() => {
       const current = smartCareContext();
       if (!context.timestamp || current.timestamp !== context.timestamp || !/^[1-9]\d*$/.test(context.operator) ||
           current.operator !== context.operator || !/^[1-9]\d*$/.test(context.historyId) || !/^\d+$/.test(context.bannerTab) ||
-          !current.historyXml || (isDocumentsOperation(operation) && current.historyXml !== context.historyXml)) {
+          !current.historyXml || (isChartReadOperation(operation) && current.historyXml !== context.historyXml)) {
         stop("session_unavailable", operation, "The SmartCare browser session is unavailable or changed.");
       }
       if (!account?.role || !account.sessionEvidence) {
@@ -210,28 +223,29 @@ var startSmartCareRun = (() => {
 
     function requireOperation(clientId: string, operation: SmartCareOperation) {
       const { deployment, account } = assertScope(clientId, operation);
-      if (!isApprovedOperation(account, operation)) {
+      if (!isApprovedOperation(account, clientId, operation)) {
         stop("scope_denied", operation, "The SmartCare operation is unapproved for this scope.");
       }
       return { deployment, account };
     }
 
-    function isDocumentsOperation(operation: SmartCareOperation): operation is SmartCareDocumentsOperation {
-      return documentsOperations.some(candidate => candidate === operation);
+    function isChartReadOperation(operation: SmartCareOperation): operation is SmartCareChartReadOperation {
+      return chartReadOperations.some(candidate => candidate === operation);
     }
 
-    function isApprovedOperation(account: SmartCareDeploymentApproval["accounts"][string], operation: SmartCareOperation) {
+    function isApprovedOperation(account: SmartCareDeploymentApproval["accounts"][string], clientId: string, operation: SmartCareOperation) {
       if (!supportedOperations.includes(operation) || !Object.hasOwn(operations, operation) ||
           !Object.hasOwn(account.operationEvidence, operation)) return false;
-      if (isDocumentsOperation(operation)) {
+      if (isChartReadOperation(operation)) {
         const evidence = account.operationEvidence[operation];
         return typeof evidence?.serverScope === "string" && Boolean(evidence.serverScope.trim()) &&
-          (evidence.clinicIdentity === "server_scope" || evidence.clinicIdentity === "metadata");
+          (evidence.clinicIdentity === "server_scope" || evidence.clinicIdentity === "metadata") &&
+          (operation !== "pending_list" || account.operationEvidence.pending_list?.clientId === clientId);
       }
       return Boolean(account.operationEvidence[operation]);
     }
 
-    function rejectResponseScope(operation: SmartCareDocumentsOperation): never {
+    function rejectResponseScope(operation: SmartCareChartReadOperation): never {
       return stop("scope_denied", operation, "SmartCare did not confirm the authorized response scope.");
     }
 
@@ -298,8 +312,8 @@ var startSmartCareRun = (() => {
       return text;
     }
 
-    async function readDocumentsScreen(
-      clientId: string, operation: SmartCareDocumentsOperation, parameters: Record<string, string>,
+    async function readChartScreen(
+      clientId: string, operation: SmartCareDocumentsOperation | "pending_editor", parameters: Record<string, string>,
     ) {
       const { deployment, account } = requireOperation(clientId, operation);
       const html = await dispatch(clientId, operation, {
@@ -329,9 +343,12 @@ var startSmartCareRun = (() => {
 
     async function listChartDocuments(clientId: string, allDates: boolean) {
       requireOperation(clientId, "documents_list");
-      if (allDates) requireOperation(clientId, "documents_page");
+      if (allDates) {
+        verifiedAllDates = false;
+        requireOperation(clientId, "documents_page");
+      }
       const chart = `clientId=${clientId}^clientName=${context.clientName}`;
-      const initial = await readDocumentsScreen(clientId, "documents_list", {
+      const initial = await readChartScreen(clientId, "documents_list", {
         UCName: "", VerboseData: "", requestParametersValues: `DocumentNavigationName=Documents^${chart}`,
       });
       const initialGrid = smartCareDocumentsGrid(initial.content);
@@ -350,7 +367,7 @@ var startSmartCareRun = (() => {
           "IncludeErroredDocument=N", "FromDate=", "ToDate=", "IncludeExternalDocument=N", "sortExpression=EffectiveDate desc",
           `currentPage=${index}`, "ListpageState=E",
         ];
-        const { content } = await readDocumentsScreen(clientId, "documents_page", {
+        const { content } = await readChartScreen(clientId, "documents_page", {
           TabIndex: "", UCName: "/ActivityPages/Client/ListPages/DocumentList.ascx",
           VerboseData: "undefined", containerChanged: "undefined", requestParametersValues: `filterValues=${filters.join("#")}`,
         });
@@ -366,20 +383,73 @@ var startSmartCareRun = (() => {
           throw new SmartCareResponseError("SmartCare Documents pagination does not match the grid contents.");
         }
       }
+      verifiedAllDates = true;
       return documents;
+    }
+
+    async function readChartPending(clientId: string) {
+      const operation = "pending_list";
+      lastPending = [];
+      const { deployment, account } = requireOperation(clientId, operation);
+      if (!verifiedAllDates) {
+        stop("scope_denied", operation, "The authorized chart's Documents list must be verified first.");
+      }
+      const text = await dispatch(clientId, operation, {});
+      requireOperation(clientId, operation);
+      let result: Record<string, unknown>;
+      try {
+        result = parseSmartCareObject(text);
+      } catch {
+        throw new SmartCarePendingReadError("The SmartCare pending list could not be confirmed.");
+      }
+      if ((account.operationEvidence.pending_list!.clinicIdentity === "metadata" &&
+          !smartCareIdentityMatches(result.ClinicId, deployment.clinic)) ||
+          !smartCareResponseFieldsAgree(result, { ClientId: clientId, ClinicId: deployment.clinic,
+            HistoryId: context.historyId, FunctionName: "GetUnsavedChangesList" })) {
+        rejectResponseScope(operation);
+      }
+      if (result.Error || typeof result.UnsavedChangeHTML !== "string") {
+        throw new SmartCarePendingReadError("The SmartCare pending list could not be confirmed.");
+      }
+      if (result.UnsavedChangeHTML === "") {
+        if (!smartCareIdentityMatches(result.UnsavedChangeId, "0")) rejectResponseScope(operation);
+        return [];
+      }
+      const entries = [...parseSmartCareHtml(result.UnsavedChangeHTML).querySelectorAll("a, [onclick]")];
+      if (!entries.length) throw new SmartCarePendingReadError("SmartCare returned unrecognized pending work that needs review.");
+      const seen = new Set<string>();
+      const pending = entries.map(element => {
+        const handler = element.getAttribute("onclick") ?? "";
+        const match = handler.match(pendingLink);
+        if (!match) throw new SmartCarePendingReadError("SmartCare returned an unrecognized pending item that needs review.");
+        const [, screen, client, selectedClient, linkedDocument, id, documentId, encodedFilters] = match;
+        if (client !== clientId || selectedClient !== clientId || seen.has(id) ||
+            (linkedDocument !== "0" && documentId !== "0" && linkedDocument !== documentId)) {
+          rejectResponseScope(operation);
+        }
+        seen.add(id);
+        const tokens = encodedFilters && [...encodedFilters.matchAll(/(?:^|%5E)(?:%23text%3D)?PsyrinFilingAttempt%3D([a-f0-9-]+)(?=%5E|$)/gi)];
+        return Object.freeze({ screen, id, documentId: documentId === "0" ? linkedDocument : documentId,
+          token: tokens && tokens.length === 1 ? tokens[0][1] : undefined });
+      });
+      if (!smartCareIdentityMatches(result.UnsavedChangeId, "0") &&
+          !(pending.length === 1 && smartCareIdentityMatches(result.UnsavedChangeId, pending[0].id))) {
+        rejectResponseScope(operation);
+      }
+      lastPending = Object.freeze(pending);
+      return lastPending;
     }
 
     async function readSavedEditor(clientId: string, documentId: string) {
       const chart = `clientId=${clientId}^clientName=${context.clientName}`;
-      const { content, metadata, clinic } = await readDocumentsScreen(clientId, "document_editor", {
+      const { content, metadata, clinic } = await readChartScreen(clientId, "document_editor", {
         DFATabIndex: "undefined", requestParametersValues: `DocumentId=${documentId}^MoreDetail=N^${chart}`,
       });
       const info = metadata?.ObjectDocumentInformation;
-      const documentIds = [...content.querySelectorAll("script")].flatMap(script => [...(script.textContent ?? "")
-        .matchAll(/\\u003cDocumentId\\u003e([^\\]*)\\u003c\/DocumentId\\u003e/g)]);
+      const documentIds = smartCareSerializedDocumentIds(content);
       if (!smartCareResponseFieldsAgree(metadata, { DocumentId: documentId }) ||
           !smartCareResponseFieldsAgree(info, { DocumentId: documentId }) ||
-          documentIds.some(match => match[1] !== documentId)) {
+          documentIds.some(id => id !== documentId)) {
         rejectResponseScope("document_editor");
       }
       if (!content.querySelector('input[id$="_Hidden_ClientId"]') || !documentIds.length ||
@@ -399,13 +469,40 @@ var startSmartCareRun = (() => {
         identity.has(field.localName) && field.textContent !== identity.get(field.localName))) {
         rejectResponseScope("document_editor");
       }
-      const rows = smartCareEditorRows(content);
-      const grid = rows[0]?.closest("table") ?? content.querySelector('table[id*="_DiagnosisDocumentTabPage_"][id$="_GridViewInsert"]');
-      if (!grid || rows.some(row => row.closest("table") !== grid) || new Set(rows.map(row => row.id)).size !== rows.length) {
-        throw new SmartCareResponseError("SmartCare did not return a consistent diagnosis grid.");
-      }
-      return { diagnoses: readSmartCareEditorRows(rows), revision: smartCareDraftRevision(dataset, documentId),
+      return { diagnoses: readSmartCareDiagnosisGrid(content), revision: smartCareDraftRevision(dataset, documentId),
         dataset, author: info.Author };
+    }
+
+    async function readVerifiedPendingEditor(clientId: string, item: SmartCarePendingItem, expectedDocumentId: string) {
+      const operation = "pending_editor";
+      requireOperation(clientId, operation);
+      if (!lastPending.includes(item) || item.screen !== "978" || item.documentId !== expectedDocumentId) {
+        stop("scope_denied", operation, "The pending edit is not verified for this filing.");
+      }
+      const { id, documentId } = item;
+      const { content, metadata, clinic } = await readChartScreen(clientId, operation, {
+        DFATabIndex: "undefined", requestParametersValues: [
+          `UnsavedChangeId=${id}`, "DocumentNavigationName=Diagnosis Document", `DocumentId=${documentId}`,
+          "MoreDetail=N", `clientId=${clientId}`, `clientName=${context.clientName}`,
+        ].join("^"),
+      });
+      const info = metadata?.ObjectDocumentInformation;
+      const identity = { DocumentId: documentId, UnsavedChangeId: id };
+      if (!content.querySelector('input[id$="_Hidden_ClientId"]') ||
+          !smartCareIdentityMatches(metadata?.ClientId, clientId) || !smartCareIdentityMatches(metadata?.UnsavedChangeId, id) ||
+          metadata?.ScreenWithUnsavedChanges !== "Y" || !smartCareIdentityMatches(info?.DocumentId, documentId) ||
+          !smartCareResponseFieldsAgree(metadata, identity) || !smartCareResponseFieldsAgree(info, identity) ||
+          smartCareSerializedDocumentIds(content).some(value => value !== documentId)) {
+        rejectResponseScope(operation);
+      }
+      const dataset = smartCareEditorDataset(metadata.PageDataSetXml);
+      const expected = new Map(Object.entries({ ...identity, ClientId: clientId, ClinicId: clinic }));
+      if (dataset && [...dataset.querySelectorAll("ClientId, ClinicId, DocumentId, UnsavedChangeId")].some(field =>
+        field.textContent !== expected.get(field.localName))) {
+        rejectResponseScope(operation);
+      }
+      return { diagnoses: readSmartCareDiagnosisGrid(content), dataset, author: info.Author,
+        status: info.CurrentVersionStatusName, concurrent: metadata.UnsavedConcurrency !== "False" };
     }
 
     async function readChartDocuments(
@@ -433,6 +530,10 @@ var startSmartCareRun = (() => {
     return Object.freeze({
       context,
       readChartDocuments,
+      readChartPending,
+      async readPendingEditor(clientId: string, item: SmartCarePendingItem) {
+        return (await readVerifiedPendingEditor(clientId, item, "0")).diagnoses;
+      },
       async openSavedDraftForCorrection(clientId: string, documentId: string, version: string) {
         requireOperation(clientId, "grid_delete");
         const draft = (await listChartDocuments(clientId, true)).get(documentId);
@@ -440,6 +541,14 @@ var startSmartCareRun = (() => {
           throw new SmartCareResponseError("The saved draft could not be confirmed for correction.");
         }
         return readSavedEditor(clientId, draft.documentId);
+      },
+      async openPendingDraftForCorrection(clientId: string, item: SmartCarePendingItem, version: string) {
+        requireOperation(clientId, "unsigned_save");
+        const draft = (await listChartDocuments(clientId, true)).get(item.documentId);
+        if (draft?.status !== "In Progress" || draft.version !== version) {
+          throw new SmartCareResponseError("The saved draft could not be confirmed for correction.");
+        }
+        return readVerifiedPendingEditor(clientId, item, draft.documentId);
       },
       requireOperation(clientId: string, operation: SmartCareOperation) {
         requireOperation(clientId, operation);
@@ -456,14 +565,15 @@ var startSmartCareRun = (() => {
         return dispatch(clientId, "catalog_lookup", { requestParametersValues });
       },
       post(clientId: string, operation: SmartCareOperation, fields: Record<string, string>, recordReceipt?: (text: string) => void) {
-        if (operation === "catalog_lookup" || isDocumentsOperation(operation)) {
+        if (operation === "catalog_lookup" || isChartReadOperation(operation)) {
           stop("scope_denied", operation, "The SmartCare request does not match the approved operation.");
         }
+        lastPending = [];
         return dispatch(clientId, operation, fields, recordReceipt);
       },
       permits(clientId: string, operation: SmartCareOperation) {
         const { account } = assertScope(clientId, operation);
-        return isApprovedOperation(account, operation);
+        return isApprovedOperation(account, clientId, operation);
       },
       requireFiling(clientId: string) {
         for (const operation of Object.keys(operations) as SmartCareOperation[]) requireOperation(clientId, operation);
@@ -554,39 +664,19 @@ function cellText(row: HTMLTableRowElement, index: number): string {
   return text.trim();
 }
 
-async function readSmartCareDiagnosisEditor(
-  run: SmartCareRun, clientId: string, documentId: string, pendingId: string,
-) {
-  run.requireOperation(clientId, "pending_editor");
-  const { historyId, bannerTab, clientName } = run.context;
-  const chart = `clientId=${clientId}^clientName=${clientName}`;
-  const pending = `UnsavedChangeId=${pendingId}^DocumentNavigationName=Diagnosis Document^`;
-  const html = await run.post(clientId, "pending_editor", {
-    ajaxRequest: "true", TabIndex: "0", historyId, containerChanged: "true", CurrentBannerTabIndex: bannerTab,
-    hiddenFieldApplicationHistoryXML: document.querySelector<HTMLInputElement>("#ctl00_hiddenFieldHistoryXML")!.value,
-    DFATabIndex: "undefined", requestParametersValues: `${pending}DocumentId=${documentId}^MoreDetail=N^${chart}`,
-  });
-  const page = parseSmartCareHtml(html);
-  const client = page.querySelector<HTMLInputElement>('input[id$="_Hidden_ClientId"]')?.value;
-  const metadata = smartCarePageResponse(page);
-  if (metadata.ErrorInfo || metadata.ErrorHTML) throw new SmartCareResponseError("SmartCare could not load the diagnosis editor.");
-  if (client !== clientId || String(metadata.ObjectDocumentInformation?.DocumentId) !== documentId) {
-    throw new SmartCareResponseError("The editor response did not identify the requested client and document.");
-  }
-  if (String(metadata.ClientId) !== clientId || String(metadata.UnsavedChangeId) !== pendingId ||
-      metadata.ScreenWithUnsavedChanges !== "Y") {
-    throw new SmartCareResponseError("SmartCare did not load the requested pending edit.");
-  }
-  return { metadata, diagnoses: readSmartCareEditorRows(smartCareEditorRows(page)) };
+function smartCareSerializedDocumentIds(content: DocumentFragment) {
+  return [...content.querySelectorAll("script")].flatMap(script => [...(script.textContent ?? "")
+    .matchAll(/\\u003cDocumentId\\u003e([^\\]*)\\u003c\/DocumentId\\u003e/g)].map(match => match[1]));
 }
 
-function smartCareEditorRows(page: Document | DocumentFragment) {
-  return [...page.querySelectorAll<HTMLTableRowElement>(
+function readSmartCareDiagnosisGrid(content: DocumentFragment) {
+  const rows = [...content.querySelectorAll<HTMLTableRowElement>(
     'tr[id*="_DiagnosisDocumentTabPage_"][id*="_GridViewInsert_DXDataRow"]',
   )];
-}
-
-function readSmartCareEditorRows(rows: HTMLTableRowElement[]) {
+  const grid = rows[0]?.closest("table") ?? content.querySelector('table[id*="_DiagnosisDocumentTabPage_"][id$="_GridViewInsert"]');
+  if (!grid || rows.some(row => row.closest("table") !== grid) || new Set(rows.map(row => row.id)).size !== rows.length) {
+    throw new SmartCareResponseError("SmartCare did not return a consistent diagnosis grid.");
+  }
   return rows.map(row => ({ icd10: cellText(row, 4), type: cellText(row, 9), severity: cellText(row, 10) }));
 }
 

@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
 const { test } = require("node:test");
-const { openTab, loadPanel, loadModule, catalogApproval, documentGrid, metadata, editor } = require("./helpers/smartcare-browser.cjs");
+const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documentGrid, metadata, editor, pendingEntry } =
+  require("./helpers/smartcare-browser.cjs");
 
 const diagnoses = [{ icd10: "A01.0", type: "Primary" }];
 const input = { clientId: "4101", diagnoses };
@@ -227,6 +229,203 @@ function documentsTab(t, { approval = documentsApproval, change = (_operation, h
     return { status: 200, text: async () => change(operation, html, scope) };
   } });
   return { tab, requests, operations };
+}
+
+function pendingTab(t, { listEvidence, listResponse, beforeResponse, checkpoint, editorResponse, simulateWrites = true }) {
+  const operations = [];
+  const pendingRequests = [];
+  const account = documentsApproval.accounts[81];
+  const editorEvidence = { serverScope: "Synthetic server validates the chart and listed pending item.", clinicIdentity: "metadata" };
+  const approval = { ...documentsApproval, accounts: { 81: { ...account, clientIds: ["4101", "4102"], operationEvidence: {
+    ...legacyApproval.accounts[1].operationEvidence, ...account.operationEvidence,
+    pending_editor: editorEvidence, pending_list: listEvidence,
+  } } } };
+  const tab = openTab(t, {
+    ...signedIn,
+    navigator: { locks: { request: async (_name, _options, callback) => callback({}) } },
+    async fetch(url, options) {
+      const endpoint = url.pathname.split("/").at(-1);
+      const action = options.body.get("action");
+      const scope = { ClinicId: approval.clinic, ClientId: input.clientId };
+      let body;
+      if (endpoint === "List.aspx") {
+        operations.push(action ? "page" : "open");
+        body = metadata(scope) + documentGrid([]) + "<script>dxo.pageCount=0; dxo.pageIndex=0;</script>";
+      } else if (endpoint === "ICDTenDiagnosisDocumentHandler.ashx") {
+        operations.push("catalog");
+        body = JSON.stringify([mapping]);
+      } else if (url.searchParams.get("FunctionName") === "GetUnsavedChangesList") {
+        operations.push("pending");
+        pendingRequests.push({ url: url.href, options });
+        body = JSON.stringify({ ...scope, ...listResponse });
+      } else if (endpoint === "Documents.aspx" && action === "") {
+        operations.push("pending editor");
+        pendingRequests.push({ url: url.href, options });
+        body = editorResponse;
+      } else {
+        operations.push(`write ${action || url.searchParams.get("FunctionName")}`);
+        body = "";
+      }
+      return { url: url.href, status: 200, async text() {
+        beforeResponse?.(operations.at(-1), tab);
+        return body;
+      } };
+    },
+  }, { approval, simulateWrites });
+  const key = "psyrin:filing:v1:81:4101";
+  if (checkpoint) tab.localStorage.setItem(key, checkpoint);
+  return { tab, operations, pendingRequests, checkpoint: () => tab.localStorage.getItem(key) };
+}
+
+const pendingListEvidence = {
+  serverScope: "Synthetic server constrains this operation to the account's fixed chart at access time.",
+  clientId: "4101", clinicIdentity: "metadata",
+};
+const localPending = { id: "87211", clientId: "4101", documentId: "0" };
+const readThroughPending = ["open", "page", "catalog", "open", "page", "pending"];
+const recoveryToken = randomUUID();
+const checkpointWithPending = { baseline: "[]", inputHash: "a".repeat(64), pendingId: localPending.id };
+const pendingCheckpoint = JSON.stringify({ ...checkpointWithPending, autosaveToken: recoveryToken });
+const ownedPending = pendingEntry({ ...localPending, token: recoveryToken });
+
+for (const [name, listEvidence] of [
+  ["missing approval", undefined],
+  ["ordinary permission", "Simulated general pending work permission"],
+  ["missing server evidence", { ...pendingListEvidence, serverScope: " " }],
+  ["approval for a different chart", { ...pendingListEvidence, clientId: "4102" }],
+]) {
+  test(`${name} for the chartless Unsaved Changes list blocks filing and recovery before dispatch`, async t => {
+    for (const retained of [undefined, pendingCheckpoint]) {
+      const { tab, operations, checkpoint } = pendingTab(t, { listEvidence, checkpoint: retained });
+      const result = await tab.smartCareFile(file);
+
+      assert.equal(result.status, "scope_denied");
+      assert.equal(result.operation, "pending_list");
+      assert.deepEqual(operations, []);
+      assert.equal(checkpoint(), retained ?? null);
+    }
+  });
+}
+
+test("approving Unsaved Changes reads in the shipped request boundary leaves write operations disabled", async t => {
+  const { tab, operations } = pendingTab(t, { listEvidence: pendingListEvidence, simulateWrites: false });
+  const result = await tab.smartCareFile(file);
+
+  assert.equal(result.status, "scope_denied");
+  assert.equal(result.operation, "draft_new");
+  assert.deepEqual(operations, []);
+});
+
+for (const [name, html, reason] of [
+  ["empty", "", /recorded autosave is missing/],
+  ["populated", pendingEntry(localPending), /contents or version could not be confirmed/],
+]) {
+  test(`recovery reads an ${name} approved Unsaved Changes list after verifying Documents`, async t => {
+    const retained = JSON.stringify(checkpointWithPending);
+    const { tab, operations, pendingRequests, checkpoint } = pendingTab(t, {
+      listEvidence: pendingListEvidence, checkpoint: retained,
+      listResponse: { UnsavedChangeId: html ? Number(localPending.id) : 0, UnsavedChangeHTML: html },
+    });
+    const result = await tab.smartCareFile(file);
+
+    assert.equal(result.status, "recovery_required");
+    assert.equal(result.pendingReviewId, localPending.id);
+    assert.match(result.reason, reason);
+    assert.deepEqual(operations, readThroughPending);
+    assert.equal(checkpoint(), retained);
+    const [{ url, options }] = pendingRequests;
+    assert.equal(url, `${tab.location.origin}/AppleseedSmartcareTrain/AjaxUnSavedChanges.aspx?FunctionName=GetUnsavedChangesList`);
+    assert.equal(options.method, "POST");
+    assert.equal(options.mode, "same-origin");
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.redirect, "manual");
+    assert.deepEqual([...options.body], []);
+  });
+}
+
+for (const [name, overrides] of [
+  ["a different clinic with overlapping IDs", { ClinicId: "Other clinic" }],
+  ["missing required clinic metadata", { ClinicId: undefined }],
+  ["a wrong-chart list envelope", { ClientId: "8901" }],
+  ["a mixed-chart list", {
+    UnsavedChangeHTML: pendingEntry(localPending) + pendingEntry({ id: "87212", clientId: "8901", documentId: "87213" }),
+  }],
+  ["a conflicting selected chart", { UnsavedChangeHTML: pendingEntry(localPending).replace("4101,4101", "4101,8901") }],
+  ["a repeated pending ID", { UnsavedChangeHTML: pendingEntry(localPending).repeat(2) }],
+  ["a conflicting envelope pending ID", { UnsavedChangeId: "87212" }],
+  ["conflicting document references", {
+    UnsavedChangeHTML: pendingEntry({ ...localPending, linkedDocumentId: "87212", documentId: "87213" }),
+  }],
+]) {
+  test(`recovery stops at Unsaved Changes for ${name}`, async t => {
+    const { tab, operations, checkpoint } = pendingTab(t, {
+      listEvidence: pendingListEvidence, checkpoint: pendingCheckpoint,
+      listResponse: { UnsavedChangeId: 0, UnsavedChangeHTML: ownedPending, ...overrides },
+    });
+    const timing = [];
+    const result = await tab.smartCareFile(file, { onTiming: event => timing.push(event) });
+
+    assert.equal(result.status, "recovery_required");
+    assert.equal(result.operation, "pending_list");
+    assert.match(result.reason, /authorized response scope/);
+    assert.deepEqual(operations, readThroughPending);
+    assert.equal(checkpoint(), pendingCheckpoint);
+    assert.doesNotMatch(JSON.stringify({ result, timing }), /87211|87212|87213|8901|Training draft|Other clinic/);
+  });
+}
+
+for (const [name, status, switchContext] of [
+  ["chart", "wrong_client", tab => { tab.ClientID = 4102; }],
+  ["browser session", "session_unavailable", tab => { tab.ApplicationLoggedInUserID = 82; }],
+]) {
+  test(`a ${name} switch while receiving the approved Unsaved Changes response stops filing`, async t => {
+    const timing = [];
+    const { tab, operations, checkpoint } = pendingTab(t, {
+      listEvidence: pendingListEvidence,
+      listResponse: { UnsavedChangeId: 0, UnsavedChangeHTML: pendingEntry(localPending) },
+      beforeResponse(operation, tab) { if (operation === "pending") switchContext(tab); },
+    });
+    const result = await tab.smartCareFile(file, { onTiming: event => timing.push(event) });
+
+    assert.equal(result.status, status);
+    assert.equal(result.operation, "pending_list");
+    assert.deepEqual(operations, readThroughPending);
+    assert.equal(checkpoint(), null);
+    assert.doesNotMatch(JSON.stringify({ result, timing }), /87211|Training draft/);
+  });
+}
+
+for (const [name, overrides, denial] of [
+  ["an overlapping ID from a different clinic", { ClinicId: "Other clinic" }, true],
+  ["a wrong pending ID", { UnsavedChangeId: "87212" }, true],
+  ["a conflicting document in the editor dataset", {
+    PageDataSetXml: "<DataSetDocumentMaster><Documents><DocumentId>87213</DocumentId></Documents></DataSetDocumentMaster>",
+  }, true],
+  ["verified scope and changed rows", {}, false],
+]) {
+  test(`recovery preserves the checkpoint and stops at the pending editor with ${name}`, async t => {
+    const timing = [];
+    const { tab, operations, pendingRequests, checkpoint } = pendingTab(t, {
+      listEvidence: pendingListEvidence, checkpoint: pendingCheckpoint,
+      listResponse: { UnsavedChangeId: localPending.id, UnsavedChangeHTML: ownedPending },
+      editorResponse: editor({ documentId: "0", status: "New", diagnoses: [{ icd10: "Y93.9", type: "Synthetic diagnosis" }] },
+        "4101", { ClinicId: documentsApproval.clinic, ClientId: "4101", UnsavedChangeId: localPending.id,
+          ScreenWithUnsavedChanges: "Y", ...overrides }),
+    });
+
+    const result = await tab.smartCareFile(file, { onTiming: event => timing.push(event) });
+
+    assert.equal(result.status, "recovery_required");
+    if (denial) assert.equal(result.operation, "pending_editor");
+    else assert.match(result.reason, /ordered diagnosis rows differ/);
+    assert.deepEqual(operations, [...readThroughPending, "pending editor"]);
+    assert.equal(checkpoint(), pendingCheckpoint);
+    const [, request] = pendingRequests;
+    assert.equal(request.url, `${tab.location.origin}/AppleseedSmartcareTrain/BasePages/Documents.aspx?scId=978&isExternalURL=false`);
+    assert.equal(request.options.body.get("requestParametersValues"),
+      "UnsavedChangeId=87211^DocumentNavigationName=Diagnosis Document^DocumentId=0^MoreDetail=N^clientId=4101^clientName=Synthetic chart");
+    assert.doesNotMatch(JSON.stringify({ result, timing }), /Other clinic|Y93\.9|Synthetic diagnosis|87211|87212|87213/);
+  });
 }
 
 test("a read-authorized operator verifies ordered rows on a later Documents page without writes", async t => {

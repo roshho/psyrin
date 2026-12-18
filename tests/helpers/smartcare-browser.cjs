@@ -15,15 +15,16 @@ const legacyOperations = [
   "pending_list", "draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save",
   "unsigned_validation", "pending_delete", "draft_delete",
 ];
-const documentsOperations = ["documents_list", "documents_page", "document_editor"];
+const chartReadOperations = ["documents_list", "documents_page", "document_editor", "pending_list", "pending_editor"];
 
 function simulatedAccount(clientIds, operations) {
   return {
     role: "Synthetic restricted operator",
     sessionEvidence: "Simulated server binds this account and role to the test clinic and charts.",
     clientIds,
-    operationEvidence: Object.fromEntries(operations.map(operation => [operation, documentsOperations.includes(operation)
-      ? { serverScope: "Simulated server constrains this operation to the enrolled chart.", clinicIdentity: "server_scope" }
+    operationEvidence: Object.fromEntries(operations.map(operation => [operation, chartReadOperations.includes(operation)
+      ? { serverScope: "Simulated server constrains this operation to the enrolled chart.", clinicIdentity: "server_scope",
+        ...(operation === "pending_list" ? { clientId: clientIds[0] } : {}) }
       : "Simulated server contract"])),
   };
 }
@@ -46,16 +47,16 @@ const legacyApproval = {
   },
 };
 
-function sourceFor(filename, approval) {
+function sourceFor(filename, approval, simulateWrites = approval === legacyApproval) {
   const source = readFileSync(filename, "utf8");
   if (!approval) return source;
   // Install static evidence only in the isolated test artifact, before any page code is evaluated.
   const enrollment = "const approvedDeployments = [];";
   assert.ok(source.includes(enrollment), "The build must ship with an empty deployment policy.");
   const configured = source.replace(enrollment, `const approvedDeployments = ${JSON.stringify([approval])};`);
-  if (approval !== legacyApproval) return configured;
-  const support = 'const supportedOperations = ["catalog_lookup", ...documentsOperations];';
-  assert.ok(configured.includes(support), "Only catalog and Documents reads are supported in the shipped artifacts.");
+  if (!simulateWrites) return configured;
+  const support = 'const supportedOperations = ["catalog_lookup", ...chartReadOperations];';
+  assert.ok(configured.includes(support), "Only catalog and chart-scoped reads are supported in the shipped artifacts.");
   return configured.replace(support, `const supportedOperations = ${JSON.stringify(legacyOperations)};`);
 }
 
@@ -93,10 +94,10 @@ function documentGrid(documents) {
   return `<table id="GridViewDocumentListRadGrid">${rows.join("")}</table>`;
 }
 
-function pendingEntry({ id, clientId, documentId, screen = "978", html, token }) {
+function pendingEntry({ id, clientId, documentId, linkedDocumentId = "0", screen = "978", html, token }) {
   const filters = token ? `%5e%23text%3dPsyrinFilingAttempt%3d${token}` : "";
   return html ?? `<a href="#" onclick="OpenUnsavedChangesDocument(0,${screen},unescape('Training%20draft'),0,
-    unescape('Training%20Client'),${clientId},${clientId},0,unescape('Diagnosis%20Document'),0,${id},${documentId},
+    unescape('Training%20Client'),${clientId},${clientId},${linkedDocumentId},unescape('Diagnosis%20Document'),0,${id},${documentId},
     '/AppleseedSmartcareTrain/',unescape('${filters}'))">
     Training draft</a>`.replaceAll("\n", " ");
 }
@@ -113,7 +114,18 @@ function editor(document, clientId, scope = {}) {
     <table id="ctl00_DiagnosisDocumentTabPage_GridViewInsert">${rows.join("")}</table>`;
 }
 
-function openTab(t, globals, { timestamp = "training-tab", approval, address = location.href } = {}) {
+function openTab(t, globals, { timestamp = "training-tab", approval, simulateWrites = approval === legacyApproval,
+  address = location.href } = {}) {
+  if (approval === legacyApproval) {
+    const operator = String(globals.ApplicationLoggedInUserID);
+    const account = approval.accounts[operator];
+    const clientId = String(globals.ClientID);
+    if (account?.clientIds.includes(clientId)) {
+      approval = { ...approval, accounts: { ...approval.accounts, [operator]: { ...account, operationEvidence: {
+        ...account.operationEvidence, pending_list: { ...account.operationEvidence.pending_list, clientId },
+      } } } };
+    }
+  }
   const window = new JSDOM(hiddenInput("ctl00_hiddenFieldHistoryXML", "<History/>") +
     hiddenInput("BrowserWindowTimeStamp", timestamp), { url: address }).window;
   t.after(() => window.close());
@@ -125,15 +137,17 @@ function openTab(t, globals, { timestamp = "training-tab", approval, address = l
   });
   for (const name of ["readback", "preflight", "file"]) {
     const filename = join(dist, `smartcare-${name}.js`);
-    new vm.Script(sourceFor(filename, name === "readback" ? approval : undefined), { filename }).runInContext(tab);
+    const source = name === "readback" ? sourceFor(filename, approval, simulateWrites) : sourceFor(filename);
+    new vm.Script(source, { filename }).runInContext(tab);
   }
-  approvalsByTab.set(tab, approval);
+  approvalsByTab.set(tab, { approval, simulateWrites });
   return tab;
 }
 
 function loadPanel(tab) {
   const filename = join(dist, "smartcare.js");
-  new vm.Script(sourceFor(filename, approvalsByTab.get(tab)), { filename }).runInContext(tab);
+  const { approval, simulateWrites } = approvalsByTab.get(tab);
+  new vm.Script(sourceFor(filename, approval, simulateWrites), { filename }).runInContext(tab);
   const panel = tab.document.getElementById("psyrin-smartcare-panel").shadowRoot;
   const dialog = panel.querySelector("dialog");
   // JSDOM has no dialog top layer. Track the modal lifecycle in the fixture.
