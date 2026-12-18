@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, legacyApproval, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow, receiptIdentity } =
+const { openTab, legacyApproval, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
+  receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor } =
   require("./helpers/smartcare-browser.cjs");
 
 const standardRows = [
@@ -88,11 +89,19 @@ function simulateSmartCare(t, {
       }
 
       if (path === "Documents.aspx" && !action) {
+        if (parameters.startsWith("UnsavedChangeId=")) {
+          const id = parameters.match(/^UnsavedChangeId=(\d+)\^/)?.[1];
+          const item = state.pending.find(row => row.id === id && row.clientId === clientId && row.documentId === "0");
+          assert.ok(item);
+          return reply("pending editor", pendingEditor(id, item.diagnoses, legacyApproval, clientId));
+        }
         const documentId = parameters.match(/^DocumentId=(\d+)\^MoreDetail=N\^/)?.[1];
         assert.match(parameters, new RegExp(`\\^clientId=${clientId}\\^`));
         const stored = state.saved.find(doc => doc.documentId === documentId);
         assert.ok(stored);
-        return reply("editor", editor(stored, clientId, { FilingAttempt: filingTokens.get(documentId), FilingOperatorId: "1" }), { documentId });
+        return reply("editor", editor(stored, clientId, {
+          FilingAttempt: filingTokens.get(documentId), FilingOperatorId: "1", PageDataSetXml: draftRevisionXml(stored),
+        }), { documentId });
       }
 
       const write = { path, action: action ?? fn };
@@ -107,12 +116,11 @@ function simulateSmartCare(t, {
             <DocumentDiagnosisCodeId>${row.rowId}</DocumentDiagnosisCodeId>
             <DocumentVersionId>-1</DocumentVersionId><ICD10Code>${row.icd10}</ICD10Code>
           </DocumentDiagnosisCodes>`).join("");
-          return response(metadata({
-            ClientId: clientId,
+          return response(changeResponse({ kind: "new draft" }, stageReceipt(legacyApproval, clientId, "1", "2", action, {
             ObjectDocumentInformation: { DocumentId: 0, Author: "Training User" },
             PageDataSetXml: `<DataSetDocumentMaster><Documents><AuthorId>1</AuthorId></Documents>
               ${copied}</DataSetDocumentMaster>`,
-          }));
+          })));
         }
         if (action === "update") {
           const target = Object.fromEntries(parameters.split("^").map(entry => entry.split("=")));
@@ -135,6 +143,7 @@ function simulateSmartCare(t, {
           return response(metadata({
             ...receiptIdentity(legacyApproval, clientId, "1", "2", "update"), UnsavedChangeId: target.UnsavedChangeId,
             FilingAttempt: pendingToken, DocumentId: document.documentId, DocumentVersion: document.version,
+            RequestProcessed: true, PageDataSetXml: draftRevisionXml(document),
             ObjectDocumentInformation: { DocumentId: document.documentId, CurrentVersionStatusName: document.status },
             ValidationInfoHTML: "", WarningInfoHTML: "", ErrorInfo: "", ErrorHTML: "",
           }));
@@ -147,7 +156,9 @@ function simulateSmartCare(t, {
         const index = gridRows.findIndex(row => row.rowId === write.rowId);
         assert.notEqual(index, -1);
         gridRows.splice(index, 1);
-        return response(metadata({ ErrorInfo: "" }));
+        return response(changeResponse({ kind: "grid delete" }, stageReceipt(legacyApproval, clientId, "1", "2", action, {
+          PrimaryKeyValue: write.rowId, DocumentVersionId: "-1",
+        })));
       }
 
       if (path === "Detail.aspx" && action === "InsertCustomGrid") {
@@ -158,7 +169,9 @@ function simulateSmartCare(t, {
         }
         const row = { icd10, type, severity, order };
         gridRows.push(row);
-        return response(metadata({ ErrorInfo: "" }) + `<div>${row.icd10}</div>`);
+        return response(changeResponse({ kind: "grid insert" }, stageReceipt(legacyApproval, clientId, "1", "2", action, {
+          DocumentVersionId: "-1", ICD10Code: icd10, DiagnosisOrder: order, DiagnosisTypeText: type, SeverityText: severity,
+        })));
       }
 
       if (path === "AjaxUnSavedChanges.aspx" && fn === "Autosave") {
@@ -235,6 +248,7 @@ test("B files only the requested rows and preserves the chart diagnosis", async 
     document: { documentId: "346620", status: "In Progress", version: "1" },
     documents: [{ documentId: "346620", status: "In Progress", version: "1" }],
     diagnoses: storedStandardRows,
+    revision: '["346620","1","2026-04-01T18:15:00","2026-04-01T18:15:00"]',
   });
   assert.deepEqual(chart.records().chartDiagnoses, [chartDiagnosis]);
   assert.deepEqual(chart.records().pending, []);
@@ -517,6 +531,43 @@ test("B preserves the chart when a carried diagnosis lacks a temporary row ident
   assert.deepEqual(chart.writes.map(write => write.action), ["new"]);
   assert.deepEqual(chart.records(), starting);
 });
+
+test("a new-draft acknowledgement for another clinic stops before staging or cleanup", async t => {
+  const chart = simulateSmartCare(t, { clientId: "14838", chartDiagnoses: [chartDiagnosis],
+    changeResponse: (read, html) => read.kind === "new draft"
+      ? html.replace(legacyApproval.clinic, "Other synthetic clinic")
+      : html,
+  });
+  const result = await chart.file();
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.operation, "draft_new");
+  assert.deepEqual(chart.writes.map(write => write.action), ["new"]);
+  assert.deepEqual(chart.records().chartDiagnoses, [chartDiagnosis]);
+  assert.doesNotMatch(JSON.stringify([result, chart.journal()]), /Other synthetic clinic/);
+});
+
+for (const [kind, expectedOperation, mutate, actions] of [
+  ["new draft", "draft_new", html => html.replace("Training User", "Training User^newAuhorId=777"), ["new"]],
+  ["grid delete", "grid_delete", html => html.replace('Value&quot;:&quot;-2', 'Value&quot;:&quot;-88'), ["new", "DeleteCustomGrid"]],
+  ["grid insert", "grid_insert", html => html.replace('DiagnosisOrder&quot;:1', 'DiagnosisOrder&quot;:9'),
+    ["new", "DeleteCustomGrid", "InsertCustomGrid"]],
+]) {
+  test(`filing stops at a ${kind} response with an unexpected write target or argument`, async t => {
+    const chart = simulateSmartCare(t, { clientId: "14838", chartDiagnoses: [chartDiagnosis],
+      changeResponse: (request, html) => request.kind === kind ? mutate(html) : html,
+    });
+
+    const result = await chart.file();
+
+    assert.equal(result.status, "recovery_required");
+    if (kind !== "new draft") assert.equal(result.operation, expectedOperation);
+    assert.deepEqual(chart.writes.map(write => write.action), actions);
+    assert.deepEqual(chart.records().chartDiagnoses, [chartDiagnosis]);
+    assert.deepEqual(chart.records().pending, []);
+    assert.doesNotMatch(JSON.stringify([result, chart.journal()]), /Training User|newAuhorId|"-88"/);
+  });
+}
 
 test("B blocks a filing when the starting Unsaved Changes list cannot be recognized", async t => {
   const chart = simulateSmartCare(t, {
