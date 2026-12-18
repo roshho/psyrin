@@ -147,35 +147,36 @@ declare var smartCareOpenPanel: () => void;
     function updateChart() {
       const context = smartCareContext();
       const id = context.clientId;
-      let active = false;
+      let scope: SmartCareFilingScope | undefined;
       let scopeMessage = "Open a signed-in SmartCare training chart.";
       if (/^[1-9]\d*$/.test(id)) {
         try {
-          startSmartCareRun("check_chart").requireOperation(id, "catalog_lookup");
-          active = true;
+          const run = startSmartCareRun("check_chart");
+          run.requireOperation(id, "catalog_lookup");
+          scope = run.filingScope(id);
         } catch (error) {
           if (error instanceof SmartCareContextError) scopeMessage = error.message;
         }
       }
-      const next = active ? JSON.stringify([id, context]) : "";
+      const next = scope ? JSON.stringify([scope, context]) : "";
       if (next !== chartKey) {
         reviewed.checked = false;
         discardConfirmed.checked = false;
         chartKey = next;
       }
-      const nextRecovery = active ? JSON.stringify([id, context.operator, context.timestamp]) : "";
+      const nextRecovery = scope ? JSON.stringify([scope, context.timestamp]) : "";
       if (nextRecovery !== recoveryKey) {
         pendingReviewId = undefined;
         discardConfirmed.checked = false;
         recoveryKey = nextRecovery;
       }
-      chart.textContent = active ? `Current client ${id}` : scopeMessage;
-      const ready = active && !running;
+      chart.textContent = scope ? `Current client ${id}` : scopeMessage;
+      const ready = Boolean(scope) && !running;
       for (const input of [file, reviewed, discardConfirmed]) input.disabled = !ready;
       recovery.hidden = !pendingReviewId;
       submit.disabled = !(ready && file.files?.length && reviewed.checked);
       close.disabled = running;
-      return active ? id : undefined;
+      return scope ? id : undefined;
     }
 
     form.addEventListener("change", updateChart);

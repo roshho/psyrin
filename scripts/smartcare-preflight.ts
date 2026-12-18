@@ -24,8 +24,9 @@ type SmartCarePreparedInput = SmartCareFilingInput & {
 };
 
 declare var smartCarePreflight: (file?: Blob) => Promise<SmartCarePreflightResult | SmartCareCatalogResult>;
+declare var smartCareParseFiling: (source: SmartCareFilingSource) => Promise<SmartCareFilingInput | SmartCarePreflightResult>;
 declare var smartCarePrepare: (
-  source: SmartCareFilingSource, run: SmartCareRun,
+  input: SmartCareFilingInput, run: SmartCareRun,
 ) => Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
 declare var smartCareInspectDrafts: (
   input: SmartCareFilingInput, documents: SmartCareDocument[], run: SmartCareRun,
@@ -42,12 +43,9 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
     ["Z59.00", [74477, "105526001"]],
   ]);
 
-  globalThis.smartCarePrepare = (source, run) => prepare(source, run, "filing");
+  globalThis.smartCarePrepare = (input, run) => prepare(input, run, "filing");
 
-  async function prepare(source: SmartCareFilingSource, run: SmartCareRun, mode: "filing"): Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
-  async function prepare(source: SmartCareFilingSource, run: SmartCareRun, mode: "preflight"): Promise<SmartCarePreflightResult | SmartCarePreparedInput | SmartCareCatalogResult>;
-  async function prepare(source: SmartCareFilingSource, run: SmartCareRun, mode: "filing" | "preflight") {
-    let input: SmartCareFilingInput;
+  globalThis.smartCareParseFiling = async source => {
     try {
       if ("file" in source) {
         let file: Blob | undefined;
@@ -59,12 +57,16 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
         if (!file) return { status: "input_cancelled", reason: "No diagnosis file was selected." };
         source = { input: JSON.parse(await file.text()) };
       }
-      input = parseFilingInput(source.input);
+      return parseFilingInput(source.input);
     } catch (error) {
       const reason = error instanceof InvalidFilingInput ? error.message : "Use a readable JSON diagnosis file.";
       return { status: "invalid_input", reason };
     }
+  };
 
+  async function prepare(input: SmartCareFilingInput, run: SmartCareRun, mode: "filing"): Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
+  async function prepare(input: SmartCareFilingInput, run: SmartCareRun, mode: "preflight"): Promise<SmartCarePreflightResult | SmartCarePreparedInput | SmartCareCatalogResult>;
+  async function prepare(input: SmartCareFilingInput, run: SmartCareRun, mode: "filing" | "preflight") {
     const { clientId } = input;
     try {
       run.requireOperation(clientId, "catalog_lookup");
@@ -97,7 +99,9 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
       return { status: "preflight_failed", reason: "Open the SmartCare browser tab and load smartcare-readback.js before preflight." };
     }
     const run = startSmartCareRun("preflight");
-    const prepared = await prepare({ file }, run, "preflight");
+    const input = await smartCareParseFiling({ file });
+    if ("status" in input) return input;
+    const prepared = await prepare(input, run, "preflight");
     if (prepared.status !== "prepared") return prepared;
     const { clientId, documents } = prepared;
     try {

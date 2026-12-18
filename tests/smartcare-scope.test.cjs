@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { test } = require("node:test");
-const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documentGrid, metadata, editor, pendingEntry } =
+const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documentGrid, metadata, editor, pendingEntry,
+  filingScope, filingCheckpointKey } =
   require("./helpers/smartcare-browser.cjs");
 
 const diagnoses = [{ icd10: "A01.0", type: "Primary" }];
@@ -228,6 +230,7 @@ function pendingTab(t, { listEvidence, listResponse, beforeResponse, checkpoint,
   const editorEvidence = { serverScope: "Synthetic server validates the chart and listed pending item.", clinicIdentity: "metadata" };
   const approval = { ...documentsApproval, accounts: { 81: { ...account, clientIds: ["4101", "4102"], operationEvidence: {
     ...legacyApproval.accounts[1].operationEvidence, ...account.operationEvidence,
+    document_editor: { ...account.operationEvidence.document_editor, filingOwnership: "Synthetic ownership evidence." },
     pending_editor: editorEvidence, pending_list: listEvidence,
   } } } };
   const tab = openTab(t, {
@@ -262,7 +265,7 @@ function pendingTab(t, { listEvidence, listResponse, beforeResponse, checkpoint,
       } };
     },
   }, { approval, simulateWrites });
-  const key = "psyrin:filing:v1:81:4101";
+  const key = filingCheckpointKey(approval, "4101", "81");
   if (checkpoint) tab.localStorage.setItem(key, checkpoint);
   return { tab, operations, pendingRequests, checkpoint: () => tab.localStorage.getItem(key) };
 }
@@ -273,9 +276,11 @@ const pendingListEvidence = {
 };
 const localPending = { id: "87211", clientId: "4101", documentId: "0" };
 const readThroughPending = ["open", "page", "catalog", "open", "page", "pending"];
+const recoveryReads = ["open", "page", "pending"];
 const recoveryToken = "62b4ca38-b8a1-4b80-a6e1-a287e5aa4afe";
-const checkpointWithPending = { baseline: "[]", inputHash: "a".repeat(64), pendingId: localPending.id };
-const pendingCheckpoint = JSON.stringify({ ...checkpointWithPending, autosaveToken: recoveryToken });
+const pendingCheckpoint = JSON.stringify({ scope: filingScope(documentsApproval, "4101", "81"),
+  baseline: createHash("sha256").update("[]").digest("hex"), inputHash: "a".repeat(64), pendingId: localPending.id,
+  autosaveToken: recoveryToken });
 const ownedPending = pendingEntry(localPending).replace("87211,0)",
   `87211,0,'',unescape('PsyrinFilingAttempt%3D${recoveryToken}'))`);
 
@@ -290,7 +295,7 @@ for (const [name, listEvidence] of [
       const { tab, operations, checkpoint } = pendingTab(t, { listEvidence, checkpoint: retained });
       const result = await tab.smartCareFile(file);
 
-      assert.equal(result.status, "scope_denied");
+      assert.equal(result.status, retained ? "recovery_required" : "scope_denied");
       assert.equal(result.operation, "pending_list");
       assert.deepEqual(operations, []);
       assert.equal(checkpoint(), retained ?? null);
@@ -312,7 +317,7 @@ for (const [name, html, reason] of [
   ["populated", pendingEntry(localPending), /contents or version could not be confirmed/],
 ]) {
   test(`recovery reads an ${name} approved Unsaved Changes list after verifying Documents`, async t => {
-    const retained = JSON.stringify(checkpointWithPending);
+    const retained = pendingCheckpoint;
     const { tab, operations, pendingRequests, checkpoint } = pendingTab(t, {
       listEvidence: pendingListEvidence, checkpoint: retained,
       listResponse: { UnsavedChangeId: html ? Number(localPending.id) : 0, UnsavedChangeHTML: html },
@@ -322,7 +327,7 @@ for (const [name, html, reason] of [
     assert.equal(result.status, "recovery_required");
     assert.equal(result.pendingReviewId, localPending.id);
     assert.match(result.reason, reason);
-    assert.deepEqual(operations, readThroughPending);
+    assert.deepEqual(operations, recoveryReads);
     assert.equal(checkpoint(), retained);
     const [{ url, options }] = pendingRequests;
     assert.equal(url, `${tab.location.origin}/AppleseedSmartcareTrain/AjaxUnSavedChanges.aspx?FunctionName=GetUnsavedChangesList`);
@@ -359,7 +364,7 @@ for (const [name, overrides] of [
     assert.equal(result.status, "recovery_required");
     assert.equal(result.operation, "pending_list");
     assert.match(result.reason, /authorized response scope/);
-    assert.deepEqual(operations, readThroughPending);
+    assert.deepEqual(operations, recoveryReads);
     assert.equal(checkpoint(), pendingCheckpoint);
     assert.doesNotMatch(JSON.stringify({ result, timing }), /87211|87212|87213|8901|Training draft|Other clinic/);
   });
@@ -397,7 +402,7 @@ for (const [name, overrides, denial] of [
   test(`recovery preserves the checkpoint and stops at the pending editor with ${name}`, async t => {
     const timing = [];
     const { tab, operations, pendingRequests, checkpoint } = pendingTab(t, {
-      listEvidence: pendingListEvidence, checkpoint: pendingCheckpoint,
+      listEvidence: { ...pendingListEvidence, filingReference: "Synthetic immutable reference" }, checkpoint: pendingCheckpoint,
       listResponse: { UnsavedChangeId: localPending.id, UnsavedChangeHTML: ownedPending },
       editorResponse: editor({ documentId: "0", status: "New", diagnoses: [{ icd10: "Y93.9", type: "Synthetic diagnosis" }] },
         "4101", { ClinicId: documentsApproval.clinic, ClientId: "4101", UnsavedChangeId: localPending.id,
@@ -409,7 +414,7 @@ for (const [name, overrides, denial] of [
     assert.equal(result.status, "recovery_required");
     if (denial) assert.equal(result.operation, "pending_editor");
     else assert.match(result.reason, /ordered diagnosis rows differ/);
-    assert.deepEqual(operations, [...readThroughPending, "pending editor"]);
+    assert.deepEqual(operations, [...recoveryReads, "pending editor"]);
     assert.equal(checkpoint(), pendingCheckpoint);
     const [, request] = pendingRequests;
     assert.equal(request.url, `${tab.location.origin}/AppleseedSmartcareTrain/BasePages/Documents.aspx?scId=978&isExternalURL=false`);
