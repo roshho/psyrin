@@ -543,6 +543,26 @@ test("B stops before saving when Unsaved Changes shows an unrecognized item besi
   assert.deepEqual(chart.records().pending.map(item => item.html ?? item.id), ["223", unknown.html]);
 });
 
+test("a mixed-chart pending response after autosave stops before save or restoration and preserves the last receipt", async t => {
+  const foreign = { id: "783174", clientId: "783175", documentId: "783176" };
+  const chart = simulateSmartCare(t, { clientId: "14838", pendingAfterAutosave: [foreign] });
+  const timing = [];
+
+  const result = await chart.file(standardRows, { onTiming: event => timing.push(event) });
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.operation, "pending_list");
+  assert.deepEqual(chart.writes.map(write => write.action), ["new", "InsertCustomGrid", "InsertCustomGrid",
+    "InsertCustomGrid", "Autosave"]);
+  assert.equal(chart.reads.filter(read => read.kind === "pending list").length, 2);
+  assert.equal(chart.reads.at(-1).kind, "pending list");
+  assert.deepEqual(chart.records().pending.map(item => item.id), ["223", foreign.id]);
+  const journal = chart.journal();
+  assert.equal(journal.length, 1);
+  assert.equal(JSON.parse(journal[0][1]).pendingId, "223");
+  assert.doesNotMatch(JSON.stringify({ result, timing, journal }), /783174|783175|783176/);
+});
+
 const signedDocument = {
   documentId: "611", status: "Signed", version: "1", older: true,
   diagnoses: [{ icd10: "F32.9", type: "Primary", severity: "Low" }],
