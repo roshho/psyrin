@@ -11,16 +11,23 @@ npm ci
 npm run demo
 ```
 
-1. Sign in to SmartCare in the launcher window, open scratch client `14815` or the assigned training chart, and review any Flag Alert.
-2. Click **Use sample JSON** in the panel or select your own diagnosis file to add it to the filing queue. Select the entry, confirm the chart review, and click **File unsigned draft**.
-3. After the panel reports **Filed**, reopen the reported document in SmartCare’s **Documents** list and check that it is **In Progress**. Confirm chart review again and use **Retry** on the selected entry to verify the same draft.
-4. To update a verified filing-owned draft, choose **Refile corrected JSON** and review the ordered rows and target document. Confirm chart review and click **Confirm refile**. Review **Documents** and **Unsaved Changes** if the filing reports a conflict or requires recovery.
+1. Sign in to SmartCare in the Chrome window the launcher opens. The panel loads only in that window and its launcher profile. If SmartCare reports recovered unsaved changes, choose **Review Later** to keep the earlier pending work.
+2. Click the person icon labelled **Client Search** in the top bar. Enter scratch client `14815` or the assigned training chart ID and open the chart. Review any Flag Alert. The filing panel opens in the bottom-right corner once the chart loads. To reopen the panel after **Close**, reload the page.
+3. Click **Use sample JSON** in the panel or select your own diagnosis file to add it to the filing queue. Select the entry, confirm the chart review, and click **File unsigned draft**.
+4. After the panel reports **Filed**, open the [Documents list](#find-the-filed-draft-in-smartcare) and check that the draft is **In Progress**. Confirm chart review again and use **Retry** on the selected entry to verify the same draft.
+5. To update a verified filing-owned draft, choose **Refile corrected JSON** and review the ordered rows and target document. Confirm chart review and click **Confirm refile**. Review **Documents** and **Unsaved Changes** if the filing reports a conflict or requires recovery.
 
 The first live checked-refile trial stopped before saving when SmartCare returned the pending editor. The updated launcher later verified two checked refiles on the same unsigned draft and preserved the earlier pending work. [Live refile findings and recordings](docs/smartcare-exploration.md#live-checked-refile)
 
 **Filing history** keeps the original JSON, amendments, and every attempt's outcome. Verified filings move to history automatically. Requests that fail or need review stay in the active queue. Use **Show archived requests** on the matching chart to reopen a verified filing for **Retry** or **Refile corrected JSON**. **Archive request** moves an active request to history manually.
 
 The launcher builds the earlier assignment runner from a pinned commit and loads it in the signed-in training tab. In-tab HTTP requests use SmartCare’s browser-managed session and current chart. The demo keeps its own Chrome profile so a retry can recover its filing checkpoint. Set `CHROME_PATH` if Chrome is installed at a custom location. The scratch sample uses `F33.1` Primary with Low severity and `F41.1` Additional. [Live verification](docs/smartcare-exploration.md#live-launcher-verification)
+
+### Find the filed draft in SmartCare
+
+On the chart, select the person icon tab at the top of the left sidebar and click **Documents**. SmartCare opens the **Documents** list and a menu of new document types over it. Click an empty part of the page to close the menu. Set the date filter to **All Dates** and click **Apply Filter**.
+
+The list does not show document IDs. Open each **In Progress** Diagnosis Document and compare its rows with the filed JSON. Close each draft with **✕** and leave it unsigned. A retry that reports **Already filed** keeps the same number of In Progress Diagnosis Documents.
 
 The [assignment brief](docs/instructions.md) authorizes filings in the training tenant. The main integration build follows a separate [reviewed deployment policy](docs/adr/0003-require-reviewed-evidence-for-smartcare-operations.md) for shared sessions. The live launcher is limited to the assignment sandbox.
 
@@ -143,3 +150,20 @@ For a manual check in SmartCare, reopen the reported document from **Documents**
 ## Local checks
 
 Run `npm run typecheck` for a standalone TypeScript check. In a Git checkout with Make and Python 3, `make verify` runs the type check and tests. `make submission` also builds the project and runs security scans. The [findings](docs/smartcare-exploration.md) mark which outcomes were observed in the training portal or in simulation.
+
+## Additional commands
+
+Run these from the repository root after `npm ci`. The demos open Chrome and run until you close the window.
+
+| Command | What it does |
+|---|---|
+| `npm run demo` | Opens the live sandbox launcher. It builds its own runner from Git history, so it does not need `npm run build`. |
+| `npm run demo:local` | Builds the project and opens the local simulation. It sends no requests to SmartCare. |
+| `npm run demo:local -- --simulate-corrections` | Builds the project and runs the pinned sandbox runner against the local fixture. |
+| `npm run build` | Writes the bookmark launcher `dist/open-smartcare-panel.html` and the TypeScript API files to `dist/`. |
+| `npm run typecheck` | Checks the TypeScript without building. |
+| `npm test` | Builds the project and runs the test suite. |
+| `make verify` | Runs the type check and tests. |
+| `make submission` | Builds the project and runs the tests and security scans. |
+
+For a custom Chrome location, set `CHROME_PATH` on any demo command, for example `CHROME_PATH=/usr/bin/chromium npm run demo:local`.
