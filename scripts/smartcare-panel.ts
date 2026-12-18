@@ -4,7 +4,7 @@ declare const sandboxQueuePanel: boolean | undefined;
 
 type SmartCareQueueChart = { clientId: string; key: string };
 type SmartCareQueueResult = SmartCareFilingResult & SmartCareQueueEvidence;
-type SmartCareQueueAttempt = { id: string; inputVersion: number; result?: SmartCareQueueResult };
+type SmartCareQueueAttempt = { id: string; inputVersion: number; result?: SmartCareQueueResult; interruption?: string };
 type SmartCareQueueEntry = {
   id: string;
   clientId: string;
@@ -121,6 +121,7 @@ type SmartCarePanelQueue = {
           <div id="filing-queue" hidden>
             <label>Filing queue <select id="queue-entry"></select></label>
             <p id="queue-status" role="status"></p>
+            <p id="queue-outcome-input" hidden></p>
             <label id="queue-input-label" hidden>Diagnosis input <select id="queue-input"></select></label>
             <ol id="queue-diagnoses" aria-label="Requested diagnoses"></ol>
             <p id="queue-document-state"></p>
@@ -196,6 +197,7 @@ type SmartCarePanelQueue = {
     const queuePanel = panel.querySelector<HTMLElement>("#filing-queue")!;
     const queueEntry = panel.querySelector<HTMLSelectElement>("#queue-entry")!;
     const queueStatus = panel.querySelector<HTMLElement>("#queue-status")!;
+    const queueOutcomeInput = panel.querySelector<HTMLElement>("#queue-outcome-input")!;
     const queueInput = panel.querySelector<HTMLSelectElement>("#queue-input")!;
     const queueInputLabel = panel.querySelector<HTMLElement>("#queue-input-label")!;
     const queueDiagnoses = panel.querySelector<HTMLOListElement>("#queue-diagnoses")!;
@@ -268,6 +270,9 @@ type SmartCarePanelQueue = {
       renderDiagnoses();
       const result = attempt?.result;
       queueStatus.textContent = entry ? attemptLabel(attempt) : "";
+      const outcomeInput = attempt && entry?.inputs.find(input => input.version === attempt.inputVersion);
+      queueOutcomeInput.hidden = !outcomeInput || queueInputLabel.hidden;
+      queueOutcomeInput.textContent = outcomeInput ? `Latest attempt used ${inputTitle(outcomeInput)}` : "";
       const evidence = result && filingEvidence(result);
       const observed = entry?.attempts.flatMap(attempt => {
         const evidence = attempt.result && filingEvidence(attempt.result);
@@ -278,7 +283,7 @@ type SmartCarePanelQueue = {
       const priorRecord = verified && !evidence?.documentIds
         ? `Previously verified document ${verified.result.documentId}` : "";
       queueEvidence.textContent = [evidence?.records, priorRecord].filter(Boolean).join(" · ");
-      queueReason.textContent = evidence?.reason ?? "";
+      queueReason.textContent = evidence?.reason ?? attempt?.interruption ?? "";
       queueHistory.hidden = !entry;
       historyContents.replaceChildren(...(entry?.inputs ?? []).map(input => {
         const details = document.createElement("details");
@@ -289,7 +294,8 @@ type SmartCarePanelQueue = {
         const outcomes = entry!.attempts.filter(attempt => attempt.inputVersion === input.version).map(attempt => {
           const outcome = document.createElement("p");
           const evidence = attempt.result && filingEvidence(attempt.result);
-          outcome.textContent = [attemptLabel(attempt), evidence?.records, evidence?.state, evidence?.reason].filter(Boolean).join(" · ");
+          outcome.textContent = [attemptLabel(attempt), evidence?.records, evidence?.state, evidence?.reason ?? attempt.interruption]
+            .filter(Boolean).join(" · ");
           return outcome;
         });
         details.append(title, json, ...outcomes);
@@ -660,7 +666,7 @@ type SmartCarePanelQueue = {
           if (!stillCurrent() && queueChartKey) await refreshQueue(queueChartKey, queueGeneration);
         } catch {
           if (stillCurrent()) {
-            queueMessage.textContent = "The filing result is shown here. The launcher could not save it to the local filing queue.";
+            queueMessage.textContent = "The filing result is shown here. The launcher could not save it to the local filing queue. Restart the launcher, review the chart, and use Retry to check the filing.";
           }
         }
       }
@@ -714,6 +720,7 @@ type SmartCarePanelQueue = {
 
   function attemptLabel(attempt?: SmartCareQueueAttempt) {
     if (!attempt) return "Queued";
+    if (attempt.interruption) return "Recovery required";
     if (attempt.result?.filedJsonConflict) return "Conflict with filed JSON";
     switch (attempt.result?.status) {
       case undefined: return "Filing";
@@ -737,12 +744,15 @@ type SmartCarePanelQueue = {
     const verified = result.status === "filed" || result.status === "already_filed";
     const needsReview = ["recovery_required", "session_unavailable", "wrong_client", "draft_conflict", "filing_blocked"].includes(result.status);
     const reason = "reason" in result ? result.reason : undefined;
+    const review = needsReview && !reason?.includes("Review Documents and Unsaved Changes")
+      ? "Review Documents and Unsaved Changes before trying again." : "";
+    const reviewPending = needsReview && pending.size
+      ? `Open ${pending.size === 1 ? "the listed item" : "each listed item"} still present in Unsaved Changes and compare its ordered diagnoses with the stored JSON. Ask the clinician to resolve any edits you cannot verify before retrying.` : "";
     return {
       state: result.observedDocument?.status ?? (verified ? "In Progress" : undefined),
       documentIds: ids,
       records: [ids && `Document ${ids}`, ...[...pending].map(id => `Unsaved Changes item ${id}`)].filter(Boolean).join(" · "),
-      reason: needsReview && reason && !reason.includes("Review Documents and Unsaved Changes")
-        ? `${reason} Review Documents and Unsaved Changes before trying again.` : reason,
+      reason: [reason, review, reviewPending].filter(Boolean).join(" "),
     };
   }
 

@@ -5,7 +5,7 @@ const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 const { startDemo } = require("../scripts/smartcare-demo.cjs");
-const { clientId, diagnoses, documentId, pendingId } = require("./helpers/smartcare-filing.cjs");
+const { clientId, diagnoses, documentId, pendingId, simulateSmartCare } = require("./helpers/smartcare-filing.cjs");
 
 const panel = 'document.getElementById("psyrin-smartcare-panel")?.shadowRoot';
 
@@ -191,7 +191,7 @@ test("the filing state survives interruption and the launcher restarts in Recove
   await restarted.done;
 });
 
-test("an interrupted attempt blocks another operator from filing on the same chart", { timeout: 15000 }, async t => {
+test("a page reload tells the owner to restart and keeps another operator out of the same chart", { timeout: 15000 }, async t => {
   const blocked = Promise.withResolvers();
   const requested = Promise.withResolvers();
   const demo = await openDemo(t, { fixtureOptions: {
@@ -205,9 +205,13 @@ test("an interrupted attempt blocks another operator from filing on the same cha
   await reviewAndFile(demo);
   await requested.promise;
   try {
+    assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-status").textContent`), "Filing");
     await evaluate(demo, "globalThis.initialQueueDocument = true");
     await demo.tab("Page.reload");
-    await waitFor(demo, `!globalThis.initialQueueDocument && ${panel}?.querySelector("#queue-status").textContent === "Filing"`);
+    await waitFor(demo, `!globalThis.initialQueueDocument && ${panel}?.querySelector("#queue-status").textContent === "Recovery required"`);
+    assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /original SmartCare page.*Restart the launcher/);
+    assert.equal(await evaluate(demo, `${panel}.querySelector('button[type="submit"]').disabled`), true);
+    assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-clear").disabled`), true);
     await evaluate(demo, "globalThis.ApplicationLoggedInUserID = 52");
     await waitFor(demo, `${panel}.querySelector("#queue-entry").textContent === "No queued requests" &&
       !${panel}.querySelector('input[type="file"]').disabled`);
@@ -366,11 +370,8 @@ test("checked Refile previews the corrected rows and verifies the same unsigned 
   await waitFor(demo, finished("Already filed"));
   assert.deepEqual(demo.fixture.writes(), correctedWrites);
   assert.match(await evaluate(demo, `${panel}.querySelector("#queue-evidence").textContent`), new RegExp(documentId));
-  await evaluate(demo, `
-    const input = ${panel}.querySelector("#queue-input");
-    input.value = "1";
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  `);
+  await selectStoredInput(demo, 1);
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-outcome-input").textContent`), /Latest attempt used Amendment 1 · corrected\.json/);
   await reviewAndFile(demo);
   await waitFor(demo, finished("Conflict"));
   assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /selected JSON differs/);
@@ -390,11 +391,173 @@ const storedRows = rows => rows.map(row => ({ ...row, severity: row.severity ?? 
 const finished = status => `${panel}.querySelector("#queue-status").textContent === ${JSON.stringify(status)} &&
   !${panel}.querySelector("#close-panel").disabled`;
 
+async function selectStoredInput(demo, version) {
+  await evaluate(demo, `
+    const input = ${panel}.querySelector("#queue-input");
+    input.value = ${JSON.stringify(String(version))};
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  `);
+}
+
 async function fileSample(demo) {
   await queueSample(demo);
   await reviewAndFile(demo);
   await waitFor(demo, finished("Filed"));
 }
+
+test("Retry after interrupted staging verifies the original draft and lets the operator refile explicitly", async t => {
+  let interrupt = true;
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: {
+    beforeRequest({ action }) {
+      if (interrupt && action === "DeleteCustomGrid") {
+        interrupt = false;
+        throw new Error("The staging request failed.");
+      }
+    },
+  } });
+  await fileSample(demo);
+  const original = demo.fixture.state();
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.deepEqual(demo.fixture.state(), original);
+  const writes = demo.fixture.writes();
+
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Failed"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /original rows.*Confirm refile/);
+  assert.deepEqual(demo.fixture.state(), original);
+  assert.deepEqual(demo.fixture.writes(), writes);
+
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Filed"));
+  assert.deepEqual(demo.fixture.state().documents.map(({ documentId, status, rows }) => ({ documentId, status, rows })),
+    [{ documentId, status: "In Progress", rows: storedRows(correctedRows) }]);
+});
+
+test("Retry independently validates and reads back a correction whose update response was lost", async t => {
+  let updates = 0;
+  let rejectValidation = true;
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: {
+    beforeRequest({ action }) {
+      if (action === "validatedocument" && rejectValidation) return "Validation unavailable";
+    },
+    afterRequest({ action }) {
+      if (action === "update" && ++updates === 2) throw new Error("The update response was lost.");
+    },
+  } });
+  await fileSample(demo);
+  const original = demo.fixture.state().documents[0];
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Recovery required"));
+  const saved = demo.fixture.state();
+  assert.equal(saved.pending, undefined);
+  assert.deepEqual(saved.documents.map(({ documentId, status, version, rows }) => ({ documentId, status, version, rows })),
+    [{ documentId, status: "In Progress", version: original.version, rows: storedRows(correctedRows) }]);
+  assert.notEqual(saved.documents[0].modified, original.modified);
+  const writes = demo.fixture.writes();
+
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Recovery required"));
+  rejectValidation = false;
+  const beforeRetry = demo.fixture.timeline.length;
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Already filed"));
+  const requests = demo.fixture.timeline.slice(beforeRetry);
+  const validation = requests.findIndex(request => request.action === "validatedocument");
+  assert.ok(validation >= 0);
+  assert.ok(requests.slice(validation + 1).some(({ path, action }) => path === "Documents.aspx" && action === ""));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-evidence").textContent`), new RegExp(documentId));
+  assert.deepEqual(demo.fixture.state(), saved);
+  assert.deepEqual(demo.fixture.writes(), writes);
+});
+
+test("Retry of the original JSON refreshes the proof after a verified validation rollback", async t => {
+  let reject = false;
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: {
+    rejectUpdate() {
+      const rejected = reject;
+      reject = false;
+      return rejected;
+    },
+  } });
+  await fileSample(demo);
+  const original = demo.fixture.state().documents[0];
+  reject = true;
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Failed"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /original rows were restored/);
+  const restored = demo.fixture.state();
+  assert.equal(restored.pending, undefined);
+  assert.notEqual(restored.documents[0].modified, original.modified);
+  assert.deepEqual(restored.documents, [{ ...original, modified: restored.documents[0].modified }]);
+  const writes = demo.fixture.writes();
+
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.deepEqual(demo.fixture.writes(), writes);
+  await selectStoredInput(demo, 1);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Already filed"));
+  assert.deepEqual(demo.fixture.state(), restored);
+  assert.deepEqual(demo.fixture.writes(), writes);
+
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Filed"));
+  assert.deepEqual(demo.fixture.state().documents.map(({ documentId, rows }) => ({ documentId, rows })),
+    [{ documentId, rows: storedRows(correctedRows) }]);
+});
+
+test("Retry verifies a saved amendment after the local result failed to persist and Chrome restarted", async t => {
+  const profile = await temporaryDirectory(t);
+  const saved = Promise.withResolvers();
+  const respond = Promise.withResolvers();
+  let updates = 0;
+  const fixture = simulateSmartCare(t, { pinned: true, afterRequest({ action }) {
+    if (action === "update" && ++updates === 2) {
+      saved.resolve();
+      return respond.promise;
+    }
+  } });
+  t.after(respond.resolve);
+  const demo = await openDemo(t, { pinned: true, profile, fixture });
+  await fileSample(demo);
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await saved.promise;
+  const path = join(profile, "filing-queue-correction-simulation.json");
+  await rename(path, `${path}.backup`);
+  await mkdir(path);
+  respond.resolve();
+  await waitFor(demo, `${panel}.querySelector("#queue-message").textContent.includes("could not save it")`);
+  assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-status").textContent`), "Filed");
+  const corrected = fixture.state();
+  const writes = fixture.writes();
+  await demo.close();
+  await demo.done;
+  await rmdir(path);
+  await rename(`${path}.backup`, path);
+
+  const restarted = await openDemo(t, { pinned: true, profile, fixture });
+  await waitFor(restarted, finished("Recovery required"));
+  const beforeRetry = fixture.timeline.length;
+  await reviewAndFile(restarted);
+  await waitFor(restarted, finished("Already filed"));
+  assert.ok(fixture.timeline.slice(beforeRetry).some(({ action }) => action === "validatedocument"));
+  assert.match(await evaluate(restarted, `${panel}.querySelector("#queue-evidence").textContent`), new RegExp(documentId));
+  assert.deepEqual(corrected.documents.map(({ documentId, status, rows }) => ({ documentId, status, rows })),
+    [{ documentId, status: "In Progress", rows: storedRows(correctedRows) }]);
+  assert.equal(corrected.pending, undefined);
+  assert.deepEqual(fixture.state(), corrected);
+  assert.deepEqual(fixture.writes(), writes);
+  await restarted.close();
+  await restarted.done;
+});
 
 test("a clinician edit during initial filing is retained and the retry verifies no false success", async t => {
   let demo;
@@ -486,6 +649,8 @@ test("the pinned runner checks saved rows again after autosave and before updati
   const afterWrites = demo.fixture.writes();
   await reviewAndFile(demo);
   await waitFor(demo, finished("Recovery required"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-evidence").textContent`), new RegExp(`Unsaved Changes item ${pendingId}`));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /Open the listed item.*compare.*clinician/);
   const legacyRetry = await demo.tab("Runtime.evaluate", {
     expression: `smartCareFileDiagnosisDraft(${JSON.stringify({ clientId, diagnoses: correctedRows })})`,
     awaitPromise: true, returnByValue: true,

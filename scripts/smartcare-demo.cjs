@@ -139,8 +139,8 @@ function demoPages(browser, pinned) {
   ]);
 }
 
-async function simulation(cleanups, options, pinned) {
-  const fixture = simulateSmartCare({ after: cleanup => cleanups.push(cleanup) }, {
+async function simulation(cleanups, options, pinned, fixture) {
+  fixture ??= simulateSmartCare({ after: cleanup => cleanups.push(cleanup) }, {
     beforeRequest: () => delay(45),
     ...options,
     pinned,
@@ -268,9 +268,9 @@ async function sandbox() {
   };
 }
 
-async function startDemo({ headless = false, live = false, pinned = false, profile, fixtureOptions } = {}) {
+async function startDemo({ headless = false, live = false, pinned = false, profile, fixtureOptions, fixture } = {}) {
   const cleanups = [];
-  const mode = live ? await sandbox() : await simulation(cleanups, fixtureOptions, pinned);
+  const mode = live ? await sandbox() : await simulation(cleanups, fixtureOptions, pinned, fixture);
   const environment = live ? "training" : pinned ? "correction-simulation" : "simulation";
   profile ??= join(homedir(), ".config", "psyrin", live ? "sandbox-chrome" : pinned ? "simulated-correction-chrome" : "simulated-chrome");
   await mkdir(profile, { recursive: true, mode: 0o700 });
@@ -295,7 +295,7 @@ async function startDemo({ headless = false, live = false, pinned = false, profi
     const tab = (method, params) => send(method, params, sessionId);
 
     if (mode.prepare) await mode.prepare(tab, events, sessionId);
-    if (!live) {
+    if (!live && !fixture) {
       // Each simulated launcher starts a new fixture, with no documents to which an old checkpoint could refer.
       await tab("Storage.clearDataForOrigin", { origin: new URL(mode.url).origin, storageTypes: "local_storage" });
     }

@@ -105,7 +105,16 @@ async function attachFilingQueue(tab, events, sessionId, application, queue, pan
         if (!chart || chart.key !== message.chartKey) {
           error = "The SmartCare chart or operator changed. Review the current chart.";
         } else if (action === "list") {
-          value = queue.list(chart);
+          const liveContexts = new Set(contexts.values());
+          value = queue.list(chart).map(entry => ({
+            ...entry,
+            attempts: entry.attempts.map(attempt => {
+              const originalContext = attempts.get(attempt.id);
+              if (attempt.result || !originalContext || liveContexts.has(originalContext)) return attempt;
+              // Show recovery while the durable unfinished attempt still blocks this chart.
+              return { ...attempt, interruption: "The original SmartCare page is gone. Restart the launcher, then review Documents and Unsaved Changes before retrying." };
+            }),
+          }));
         } else if (action === "add") {
           value = queue.add(chart, message.source, message.json, message.diagnoses);
         } else if (action === "begin") {

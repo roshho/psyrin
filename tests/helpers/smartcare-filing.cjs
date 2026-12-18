@@ -24,7 +24,7 @@ const chartContext = {
 };
 
 function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
-  beforeRequest = () => {}, afterRequest = () => {} } = {}) {
+  beforeRequest = () => {}, afterRequest = () => {}, rejectUpdate = () => false } = {}) {
   const timeline = [];
   const saved = structuredClone(documents);
   const storage = new Map();
@@ -155,7 +155,7 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
       }
       pending = undefined;
       event.validation = {
-        ValidationInfoHTML: valid ? "" : "Invalid diagnosis rows.",
+        ValidationInfoHTML: valid && !rejectUpdate() ? "" : "Invalid diagnosis rows.",
         WarningInfoHTML: "", ErrorInfo: "", ErrorHTML: "",
       };
       return metadata({
