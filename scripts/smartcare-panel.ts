@@ -402,7 +402,7 @@ type SmartCarePanelQueue = {
         if (pendingReviewId !== nextPending) discardConfirmed.checked = false;
         pendingReviewId = nextPending;
         discardInstructions.textContent = pendingReviewId
-          ? `Review Unsaved Changes item ${pendingReviewId} against the original filing. Confirm its discard only if you verified that it belongs to this filing and discarded it in SmartCare.`
+          ? `Review Unsaved Changes item ${pendingReviewId} against the requested rows in Filing history. Confirm its discard only if you verified that it belongs to this filing and discarded it in SmartCare.`
           : "";
         const active = entries.some(item => item.attempts.some(attempt => !attempt.result));
         const canRefile = trainingLauncher && Boolean(entry && !entry.archivedAt && lastVerified(entry));

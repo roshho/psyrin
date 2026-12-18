@@ -436,6 +436,46 @@ test("Retry after interrupted staging verifies the original draft and lets the o
     [{ documentId, status: "In Progress", rows: storedRows(correctedRows) }]);
 });
 
+test("Retry reconciles an explicitly discarded amendment after the saved editor was masked by autosave", async t => {
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: { overlaySavedEditor: true } });
+  await fileSample(demo);
+  const original = demo.fixture.state().documents;
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /saved draft or revision/);
+  assert.equal(demo.fixture.writes().at(-1), "Autosave");
+  const writes = demo.fixture.writes();
+  await reviewAndFile(demo);
+  await waitFor(demo, `!${panel}.querySelector("#recovery").hidden && !${panel}.querySelector("#close-panel").disabled`);
+
+  await evaluate(demo, `${panel}.querySelector("#discard-confirmed").click()`);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.ok(demo.fixture.state().pending, "Confirmation cannot bypass a pending edit that still exists.");
+
+  demo.fixture.discardPending(pendingId);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /Confirm the discard/);
+
+  await evaluate(demo, `${panel}.querySelector("#discard-confirmed").click()`);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Failed"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /pending correction was discarded.*Confirm refile/);
+  assert.deepEqual(demo.fixture.state(), { documents: original, pending: undefined });
+  assert.deepEqual(demo.fixture.writes(), writes);
+
+  await evaluate(demo, `
+    const originalInput = ${panel}.querySelector("#queue-input");
+    originalInput.value = "1";
+    originalInput.dispatchEvent(new Event("change"));
+  `);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Already filed"));
+  assert.deepEqual(demo.fixture.writes(), writes);
+});
+
 test("Retry independently validates and reads back a correction whose update response was lost", async t => {
   let updates = 0;
   let rejectValidation = true;

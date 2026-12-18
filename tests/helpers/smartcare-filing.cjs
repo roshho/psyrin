@@ -23,7 +23,7 @@ const chartContext = {
   CurrentHistoryId: 7, globalBannerTabIndex: 2, ApplicationLoggedInUserID: 51,
 };
 
-function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
+function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false, overlaySavedEditor = false,
   beforeRequest = () => {}, afterRequest = () => {}, rejectUpdate = () => false } = {}) {
   const timeline = [];
   const saved = structuredClone(documents);
@@ -191,6 +191,11 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
       assert.match(parameters, new RegExp(`\\^clientId=${clientId}\\^`));
       const item = saved.find(row => row.documentId === id);
       assert.ok(item, `Unknown saved document ${id}`);
+      if (pinned && overlaySavedEditor && pending?.documentId === id) {
+        return diagnosisEditor(item, pending.rows, {
+          ClientId: clientId, UnsavedChangeId: pendingId, ScreenWithUnsavedChanges: "Y", UnsavedConcurrency: "False",
+        });
+      }
       if (pinned) {
         editorTarget = id;
         grid = item.rows.map((row, index) => ({ ...row, order: index + 1, id: String(index + 1) }));
@@ -234,6 +239,11 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
     addPending(rows, draftId = documentId) {
       assert.ok(!pending, "There is already a pending edit.");
       pending = { documentId: draftId, rows: rows.map((row, index) => ({ ...row, order: index + 1 })) };
+    },
+    discardPending(id) {
+      assert.equal(id, pendingId);
+      assert.ok(pending, "There is no pending item to discard.");
+      pending = undefined;
     },
     list: async () => structuredClone(await browser.smartCareReadback({ clientId, allDates: true })),
     read: async (id = documentId) => structuredClone(await browser.smartCareReadback({

@@ -446,7 +446,7 @@
      }
 
      async function warnAboutCheckpoint(attempt: Attempt, verifiedRows?: SmartCareStoredDiagnosis[]) {
-@@ -634,18 +767,166 @@
+@@ -634,18 +767,174 @@
 
      assertContext();
      let prior: Attempt | undefined;
@@ -469,8 +469,8 @@
 +    async function checkQueueTarget(target?: SmartCareQueueTarget): Promise<SmartCareFilingResult & SmartCareQueueEvidence> {
 +      const documentId = target?.documentId;
 +      let observedDocument: SmartCareQueueEvidence["observedDocument"];
-+      const recover = (reason: string, pendingItemIds?: string[]) => ({
-+        status: "recovery_required" as const, clientId, documentId, observedDocument, pendingItemIds, reason,
++      const recover = (reason: string, pendingItemIds?: string[], pendingReviewId?: string) => ({
++        status: "recovery_required" as const, clientId, documentId, observedDocument, pendingItemIds, pendingReviewId, reason,
 +      });
 +      const conflict = (reason: string, filedJsonConflict = false, pendingItemIds?: string[]) => ({
 +        status: "draft_conflict" as const, clientId, documentIds: documentId ? [documentId] : [], observedDocument,
@@ -482,7 +482,8 @@
 +        const pending = await getPending();
 +        if (prior?.documentId === documentId && prior.amendment &&
 +            pending.length === 1 && ownsPending(pending[0], prior, prior.amendment)) {
-+          return recover("An earlier correction has an item in Unsaved Changes. Review the pending correction.", [pending[0].id]);
++          return recover("An earlier correction has an item in Unsaved Changes. Review the pending correction.",
++            [pending[0].id], pending[0].id);
 +        }
 +        if (pending.length) return conflict("SmartCare has pending work that needs review.", false, pending.map(item => item.id));
 +        const read = await readOnChart(documentId);
@@ -501,13 +502,20 @@
 +          snapshot(read.documents.filter(row => row.documentId !== documentId)) === owned.baseline;
 +        if (!options?.queueCorrection && owned && amendment && !amendment.restoring && matchesProof && matchesBaseline &&
 +            read.revision && amendment.beforeHash === expectedHash && amendment.revision === owned.documentRevision) {
-+          if (amendment.phase === "staging" && savedHash === expectedHash && read.revision === amendment.revision &&
++          const discardedPendingId = amendment.phase === "autosave" ? amendment.pendingId : undefined;
++          if ((amendment.phase === "staging" || discardedPendingId) &&
++              savedHash === expectedHash && read.revision === amendment.revision &&
 +              (inputHash === expectedHash || inputHash === amendmentHash)) {
++            if (discardedPendingId && options?.confirmedDiscardedPendingId !== discardedPendingId) {
++              return recover("Confirm the discard only after reviewing the recorded amendment in SmartCare.",
++                undefined, discardedPendingId);
++            }
 +            await validateReconciledDraft(owned);
 +            const unchanged = writeAttempt({ ...owned, amendment: undefined });
 +            if (inputHash === expectedHash) return filedResult(unchanged, "already_filed");
++            const outcome = discardedPendingId ? "The pending correction was discarded." : "The correction stopped before autosave.";
 +            return { status: "filing_failed", clientId, observedDocument,
-+              reason: "The correction stopped before autosave. The original rows are still saved. To apply the correction, choose the corrected JSON and use Confirm refile." };
++              reason: outcome + " The original rows are still saved. To apply the correction, choose the corrected JSON and use Confirm refile." };
 +          }
 +          const savedCorrection = amendment.phase === "save" ? read.revision !== amendment.revision :
 +            amendment.phase === "validated" && read.revision === amendment.savedRevision;
@@ -616,7 +624,7 @@
        try {
          if (inputChanged) await warnAboutCheckpoint(prior);
          if (prior.awaiting === "save") {
-@@ -653,9 +934,10 @@
+@@ -653,9 +942,10 @@
            if (existing) return existing;
          }
          if (prior.validationPassed && prior.documentId && !prior.restoring && !inputChanged) {
@@ -630,7 +638,7 @@
          }
          await restore(prior, options?.confirmedDiscardedPendingId);
          trace?.moveTo("check_chart");
-@@ -665,21 +947,23 @@
+@@ -665,21 +955,23 @@
      }
 
      const existing = await listDocuments();
@@ -657,7 +665,7 @@
      }
 
      let attempt = writeAttempt({ baseline: snapshot(existing), inputHash, diagnosisRows });
-@@ -742,8 +1026,8 @@
+@@ -742,8 +1034,8 @@
            "SmartCare did not establish successful unsigned validation.");
        }
        const verified = await verifyCompletedFiling(attempt);
@@ -668,7 +676,7 @@
      } catch (error) {
        if (error instanceof SmartCareContextError || error instanceof CheckpointWriteError || attempt.validationPassed) {
          return recoveryResult(attempt, error);
-@@ -757,8 +1041,12 @@
+@@ -757,8 +1049,12 @@
      }
 
      function recoveryResult(attempt: Attempt, error: unknown): SmartCareFilingResult {
@@ -681,7 +689,7 @@
          ...(error instanceof PendingReview ? { pendingReviewId: error.pendingId } : {}),
          reason: error instanceof Error ? error.message : "The filing state could not be confirmed.",
        };
-@@ -819,8 +1107,11 @@
+@@ -819,8 +1115,11 @@
      return rows.map(({ icd10, type, severity }) => [icd10, type, severity ?? ""]);
    }
 
