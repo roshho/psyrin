@@ -221,7 +221,7 @@
          const token = encodedFilters?.match(/(?:^|%5E)(?:%23text%3D)?PsyrinFilingAttempt%3D([a-f0-9-]+)(?:%5E|$)/i)?.[1];
          return { screen, client, selectedClient, id, documentId, token };
 +      }).filter(item => {
-+        if (item.client !== item.selectedClient) throw new Error("The pending list has conflicting chart identifiers.");
++        if (item.selectedClient !== item.client && item.selectedClient !== clientId) throw new Error(`SmartCare returned Unsaved Changes item ${item.id} with an unexpected navigation chart. Reopen client ${clientId} and check Unsaved Changes before retrying.`);
 +        if (item.client !== clientId) return false;
 +        return !(preservedDrafts.has(item.documentId) && item.documentId === "346634" && item.id === "237");
        });

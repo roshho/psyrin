@@ -8,6 +8,7 @@ const { startDemo } = require("../scripts/smartcare-demo.cjs");
 const { clientId, diagnoses, documentId, pendingId, simulateSmartCare } = require("./helpers/smartcare-filing.cjs");
 
 const panel = 'document.getElementById("psyrin-smartcare-panel")?.shadowRoot';
+const examples = join(__dirname, "../examples/smartcare");
 
 async function temporaryDirectory(t) {
   const directory = await mkdtemp(join(tmpdir(), "psyrin-queue-test-"));
@@ -112,6 +113,132 @@ test("malformed and wrong-chart files are rejected and a valid upload is queued 
   assert.deepEqual(demo.fixture.timeline, []);
 });
 
+test("the queue imports a client list and files only the diagnosis fields for the reviewed chart", async t => {
+  const files = await temporaryDirectory(t);
+  const demo = await openDemo(t);
+  const clients = [
+    {
+      clientId,
+      patient: { name: "Sample Patient A", externalId: "INTAKE-A" },
+      encounter: { date: "2026-04-01", type: "Intake", note: "Synthetic encounter note" },
+      diagnoses: diagnoses.map(row => ({ ...row, source: "Synthetic intake form" })),
+    },
+    { clientId: "14838", patient: { name: "Sample Patient B" }, diagnoses: [{ icd10: "F41.1", type: "Primary" }] },
+    { clientId: "14873", patient: { name: "Sample Patient C" }, diagnoses: [{ icd10: "F33.1", type: "Primary" }] },
+  ];
+  const arrayFile = join(files, "clients.json");
+  await writeFile(arrayFile, JSON.stringify(clients));
+  await upload(demo, arrayFile);
+  await waitFor(demo, `${panel}.querySelector("#queue-status").textContent === "Queued" &&
+    !${panel}.querySelector('input[type="file"]').disabled`);
+  assert.deepEqual(await evaluate(demo, `Array.from(${panel}.querySelectorAll("#queue-batches li"), row => row.textContent)`),
+    ["Client 14824 · Queued", "Client 14838 · Queued", "Client 14873 · Queued"]);
+  assert.equal(await evaluate(demo, `${panel}.querySelector('button[type="submit"]').disabled`), true);
+  assert.deepEqual(await evaluate(demo, `JSON.parse(${panel}.querySelector("#queue-history pre").textContent)`), clients[0]);
+  assert.deepEqual(demo.fixture.timeline, []);
+
+  await reviewAndFile(demo);
+  await waitFor(demo, `${panel}.querySelector("#queue-status").textContent === "Filed" && !${panel}.querySelector("#close-panel").disabled`);
+  const saved = await demo.fixture.read();
+  assert.equal(saved.status, "verified");
+  assert.equal(saved.clientId, clientId);
+  assert.deepEqual(saved.diagnoses, diagnoses.map(row => ({ ...row, severity: row.severity ?? "" })));
+  assert.equal((await demo.fixture.list()).documents.length, 1);
+  assert.deepEqual(await evaluate(demo, `Array.from(${panel}.querySelectorAll("#active-batches li"), row => row.textContent)`),
+    ["Client 14838 · Queued", "Client 14873 · Queued"]);
+  assert.equal(await evaluate(demo, `${panel}.querySelector("#batch-filing-history li").textContent`), "Client 14824 · Filed");
+});
+
+test("a 13-client batch resumes after restart and files each chart with its own diagnosis criteria", { timeout: 60000 }, async t => {
+  const profile = await temporaryDirectory(t);
+  const expectedRows = new Map(["Primary", "Additional", "Provisional"].flatMap((type, group) =>
+    [undefined, "Low", "Medium", "High"].map((severity, index) => {
+      const id = group === 0 && index === 0 ? clientId : String(50200 + group * 4 + index);
+      const code = ["F33.1", "F41.1", "Z59.00"][group];
+      const criteria = { icd10: code, type, severity: severity ?? "" };
+      const rows = type === "Primary" ? [criteria] : [
+        { icd10: "F33.1", type: "Primary", severity: "Low" }, criteria,
+      ];
+      return [id, rows];
+    })));
+  const path = join(examples, "simulated-variations.json");
+  const { clients } = require(path);
+  const cases = clients.map(input => ({ input, expected: expectedRows.get(input.clientId) }));
+  const fixtures = cases.map(({ input, expected }) => simulateSmartCare(t, {
+    pinned: true, clientId: input.clientId,
+    beforeRequest: event => !expected && event.path === "ICDTenDiagnosisDocumentHandler.ashx" ? "[]" : undefined,
+  }));
+  let active = fixtures[0];
+  const fixture = { ...fixtures[0], browser: {
+    location: fixtures[0].browser.location,
+    fetch: (...args) => active.browser.fetch(...args),
+  } };
+  let demo = await openDemo(t, { profile, pinned: true, fixture });
+  await upload(demo, path);
+  await waitFor(demo, `${panel}.querySelector("#queue-batches summary")?.textContent.includes("0 of 13 filed")`);
+  assert.ok(fixtures.every(item => item.timeline.length === 0));
+
+  for (const [index, { input, expected }] of cases.entries()) {
+    active = fixtures[index];
+    await evaluate(demo, `globalThis.ClientID = ${JSON.stringify(input.clientId)}`);
+    await waitFor(demo, `${panel}.querySelector("#chart").textContent === ${JSON.stringify(`Current client ${input.clientId}`)} &&
+      ${panel}.querySelector("#queue-status").textContent === "Queued" && !${panel}.querySelector('input[type="file"]').disabled`);
+    assert.equal(await evaluate(demo, `${panel}.querySelector('button[type="submit"]').disabled`), true);
+    assert.deepEqual(await evaluate(demo, `JSON.parse(${panel}.querySelector("#queue-history pre").textContent)`), input);
+    await reviewAndFile(demo);
+    await waitFor(demo, `${panel}.querySelector("#queue-status").textContent === ${JSON.stringify(expected ? "Filed" : "Failed")} &&
+      !${panel}.querySelector("#close-panel").disabled`);
+    if (expected) {
+      const [saved, ...others] = active.state().documents;
+      assert.equal(saved.status, "In Progress");
+      assert.deepEqual(saved.rows, expected);
+      assert.deepEqual(others, []);
+      assert.equal(active.writes().filter(action => action === "update").length, 1);
+    } else {
+      assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /catalog returned no exact code match/i);
+      assert.deepEqual(active.state().documents, []);
+      assert.deepEqual(active.writes(), []);
+    }
+    assert.ok(fixtures.slice(index + 1).every(item => item.timeline.length === 0));
+    if (index === 6) {
+      await demo.close();
+      await demo.done;
+      active = fixtures[0];
+      demo = await openDemo(t, { profile, pinned: true, fixture });
+      assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-batches summary").textContent`), "simulated-variations.json · 6 of 13 filed");
+    }
+  }
+
+  assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-batches summary").textContent`), "simulated-variations.json · 12 of 13 filed");
+  assert.match(await evaluate(demo, `${panel}.querySelector("#active-batches ul").textContent`), /^Client 50212 · Failed/);
+  assert.equal(await evaluate(demo, `${panel}.querySelectorAll("#active-batches li").length`), 1);
+  assert.equal(await evaluate(demo, `${panel}.querySelectorAll("#batch-filing-history li").length`), 12);
+  await evaluate(demo, "globalThis.ApplicationLoggedInUserID = 52");
+  await waitFor(demo, `${panel}.querySelector("#queue-batches").hidden &&
+    ${panel}.querySelector("#queue-entry").textContent === "No queued requests"`);
+});
+
+test("invalid client lists report the entry and leave the entire batch out of the queue", async t => {
+  const demo = await openDemo(t);
+  const invalid = [
+    ["empty-batch.json", "at least one client"],
+    ["duplicate-client.json", "Client entry 2 repeats client ID"],
+    ["numeric-client.json", "Client entry 2 · Provide clientId as a string"],
+    ["empty-diagnoses.json", "Client entry 2 · Provide at least one diagnosis"],
+    ["invalid-code-format.json", "invalid ICD-10 code format"],
+    ["invalid-type.json", "needs a SmartCare diagnosis type"],
+    ["invalid-severity.json", "needs a SmartCare severity"],
+  ];
+  for (const [filename, message] of invalid) {
+    await upload(demo, join(examples, "rejected", filename));
+    await waitFor(demo, `${panel}.querySelector("#queue-message").textContent.includes(${JSON.stringify(message)}) &&
+      !${panel}.querySelector('input[type="file"]').disabled`);
+    assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-entry").textContent`), "No queued requests");
+    assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-batches").hidden`), true);
+    assert.deepEqual(demo.fixture.timeline, []);
+  }
+});
+
 test("queue entries follow the current chart and operator, and a chart switch invalidates review", async t => {
   const demo = await openDemo(t);
   await queueSample(demo);
@@ -145,11 +272,15 @@ test("a verified result survives closing the panel and restarting the launcher",
   await reviewAndFile(first);
   await waitFor(first, `${panel}.querySelector("#queue-status").textContent === "Filed" && !${panel}.querySelector("#close-panel").disabled`);
   await evaluate(first, `${panel}.querySelector("#close-panel").click(); smartCareOpenPanel()`);
+  await waitFor(first, `!${panel}.querySelector("#queue-archive").disabled`);
+  await evaluate(first, `${panel}.querySelector("#queue-archive").click()`);
   await waitFor(first, `${panel}.querySelector("#queue-status").textContent === "Filed"`);
   await first.close();
   await first.done;
 
   const restarted = await openDemo(t, { profile });
+  assert.equal(await evaluate(restarted, `${panel}.querySelector("#queue-entry").textContent`), "No queued requests");
+  await evaluate(restarted, `${panel}.querySelector("#queue-archive").click()`);
   assert.equal(await evaluate(restarted, `${panel}.querySelector("#queue-status").textContent`), "Filed");
   assert.match(await evaluate(restarted, `${panel}.querySelector("#queue-evidence").textContent`), new RegExp(documentId));
   assert.deepEqual(restarted.fixture.timeline, []);
@@ -192,17 +323,22 @@ test("the filing state survives interruption and the launcher restarts in Recove
   await restarted.done;
 });
 
-test("a page reload tells the owner to restart and keeps another operator out of the same chart", { timeout: 15000 }, async t => {
+test("a page reload keeps an unfinished batch from filing another client and protects the interrupted chart", { timeout: 15000 }, async t => {
+  const files = await temporaryDirectory(t);
+  const batch = join(files, "clients.json");
+  await writeFile(batch, JSON.stringify([{ clientId, diagnoses }, { clientId: "14838", diagnoses }]));
   const blocked = Promise.withResolvers();
   const requested = Promise.withResolvers();
-  const demo = await openDemo(t, { fixtureOptions: {
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: {
     beforeRequest() {
       requested.resolve();
       return blocked.promise;
     },
   } });
   t.after(blocked.resolve);
-  await queueSample(demo);
+  await upload(demo, batch);
+  await waitFor(demo, `${panel}.querySelector("#queue-status").textContent === "Queued" &&
+    !${panel}.querySelector('input[type="file"]').disabled`);
   await reviewAndFile(demo);
   await requested.promise;
   try {
@@ -213,7 +349,15 @@ test("a page reload tells the owner to restart and keeps another operator out of
     assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /original SmartCare page.*Restart the launcher/);
     assert.equal(await evaluate(demo, `${panel}.querySelector('button[type="submit"]').disabled`), true);
     assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-clear").disabled`), true);
-    await evaluate(demo, "globalThis.ApplicationLoggedInUserID = 52");
+
+    await evaluate(demo, "globalThis.ClientID = 14838");
+    await waitFor(demo, `${panel}.querySelector("#queue-status").textContent === "Queued" &&
+      !${panel}.querySelector('input[type="file"]').disabled`);
+    await reviewAndFile(demo);
+    await waitFor(demo, `${panel}.querySelector("#queue-message").textContent.includes("already in progress for this batch")`);
+    assert.equal(demo.fixture.timeline.length, 1);
+
+    await evaluate(demo, "void Object.assign(globalThis, { ClientID: 14824, ApplicationLoggedInUserID: 52 })");
     await waitFor(demo, `${panel}.querySelector("#queue-entry").textContent === "No queued requests" &&
       !${panel}.querySelector('input[type="file"]').disabled`);
     await queueSample(demo);
@@ -283,7 +427,7 @@ test("a result stays visible when the launcher cannot save it, then restarts in 
   await restarted.done;
 });
 
-test("Clear archives the filed request and keeps its original JSON and checkpoint", async t => {
+test("filing automatically archives the request and keeps its original JSON and checkpoint", async t => {
   const demo = await openDemo(t);
   await queueSample(demo);
   await reviewAndFile(demo);
@@ -291,8 +435,8 @@ test("Clear archives the filed request and keeps its original JSON and checkpoin
   const requests = demo.fixture.timeline.length;
   const checkpoint = await evaluate(demo, "JSON.stringify(localStorage)");
 
-  assert.ok(await evaluate(demo, `Boolean(${panel}.querySelector("#queue-clear"))`), "The queue offers Clear after filing");
-  await evaluate(demo, `${panel}.querySelector("#queue-clear").click()`);
+  assert.equal(await evaluate(demo, `${panel}.querySelector("#queue-archive").checked`), true);
+  await evaluate(demo, `${panel}.querySelector("#queue-archive").click()`);
   await waitFor(demo, `${panel}.querySelector("#queue-entry").textContent === "No queued requests"`);
   await evaluate(demo, `${panel}.querySelector("#queue-archive").click()`);
   await waitFor(demo, `${panel}.querySelector("#queue-status").textContent === "Filed"`);
@@ -834,6 +978,7 @@ test("checked Refile cannot create a document after the fixture and checkpoint r
   await demo.done;
 
   const restarted = await openDemo(t, { pinned: true, profile });
+  await evaluate(restarted, `${panel}.querySelector("#queue-archive").click()`);
   await waitFor(restarted, finished("Filed"));
   await selectCorrection(t, restarted);
   await confirmCorrection(restarted);

@@ -16,7 +16,9 @@ npm run demo
 3. After the panel reports **Filed**, reopen the reported document in SmartCare’s **Documents** list and check that it is **In Progress**. Confirm chart review again and use **Retry** on the selected entry to verify the same draft.
 4. To update a verified filing-owned draft, choose **Refile corrected JSON** and review the ordered rows and target document. Confirm chart review and click **Confirm refile**. Review **Documents** and **Unsaved Changes** if the filing reports a conflict or requires recovery.
 
-**Filing history** keeps the original JSON and each submitted amendment with their outcomes. **Clear** archives a request locally. Select **Show archived requests** to review it later.
+The first live checked-refile trial stopped before saving when SmartCare returned the pending editor. The updated launcher later verified two checked refiles on the same unsigned draft and preserved the earlier pending work. [Live refile findings and recordings](docs/smartcare-exploration.md#live-checked-refile)
+
+**Filing history** keeps the original JSON, amendments, and every attempt's outcome. Verified filings move to history automatically. Requests that fail or need review stay in the active queue. Use **Show archived requests** on the matching chart to reopen a verified filing for **Retry** or **Refile corrected JSON**. **Archive request** moves an active request to history manually.
 
 The launcher builds the earlier assignment runner from a pinned commit and loads it in the signed-in training tab. In-tab HTTP requests use SmartCare’s browser-managed session and current chart. The demo keeps its own Chrome profile so a retry can recover its filing checkpoint. Set `CHROME_PATH` if Chrome is installed at a custom location. The scratch sample uses `F33.1` Primary with Low severity and `F41.1` Additional. [Live verification](docs/smartcare-exploration.md#live-launcher-verification)
 
@@ -37,7 +39,7 @@ Run `npm run demo:local -- --simulate-corrections` to exercise the pinned sandbo
 1. Click **Use sample JSON**, confirm chart review, and file the unsigned draft. Confirm chart review again and click **Retry** to see **Already filed** for the same document.
 2. Click **Use corrected sample JSON**. Review the ordered rows and document ID, confirm chart review, and click **Confirm refile**. Click **Review simulated Documents** to see the corrected rows and the same **In Progress** document.
 3. Click **Save simulated clinician edit** to change the saved rows at the same document version. Try the corrected sample again. The panel reports **Conflict with filed JSON**. Click **Review simulated Documents** to confirm the clinician's rows remain saved.
-4. Open **Filing history** to compare the original, verified correction, and blocked amendment. Click **Clear** and select **Show archived requests** to see the retained history.
+4. Open **Filing history** to compare the original, verified correction, and blocked amendment. To move the blocked request to history manually, click **Archive request** and select **Show archived requests** to reopen it.
 
 The correction simulation has its own Chrome profile and queue. Restarting it resets the simulated chart and browser filing checkpoints, and retains its local queue history.
 
@@ -76,7 +78,39 @@ The browser panel, TypeScript API, and simulator use the same input. This is the
 }
 ```
 
-Keep `clientId` a string and list diagnoses in document order. Omit `severity` to leave it blank.
+Keep `clientId` a string and list diagnoses in document order. `type` accepts `Primary`, `Additional`, or `Provisional`. `severity` accepts `Low`, `Medium`, or `High`. Omit it or use an empty string for blank severity.
+
+The take-home examples include the live A–D batch, the corrected D request, the 13-client simulation, and the rejected uploads used by the queue tests. [JSON examples](examples/smartcare/README.md)
+
+### File a list of clients
+
+In the [demo launcher](#run-the-live-sandbox-demo), upload an array of client records or an object with a `clients` array.
+
+```json
+{
+  "clients": [
+    { "clientId": "14824", "diagnoses": [{ "icd10": "F33.1", "type": "Primary", "severity": "Low" }] },
+    { "clientId": "14838", "diagnoses": [{ "icd10": "F41.1", "type": "Primary" }, { "icd10": "Z59.00", "type": "Additional" }] }
+  ]
+}
+```
+
+The launcher validates every record before saving the batch locally. If a record is invalid or repeats a client ID, correct the reported entry and upload the file again. The batch list shows each client's filing status and the next queued client in file order.
+
+1. Open the matching client in SmartCare. In the filing queue, review the diagnosis rows, check the chart, any Flag Alert, and Unsaved Changes, then click **File unsigned draft**.
+2. Wait for the result. Check the verified document ID or review any error shown for that client. Open the next chart to continue. Use **Retry** after review to resolve an individual filing. The queue keeps each client's result across launcher restarts.
+
+For a failed filing, **Dismiss** hides the explanation. **Show failure details** reopens it, and the outcome stays in **Filing history**. To fix an input that has no verified draft, choose **Upload corrected JSON**, review the rows on the matching chart, and select **File corrected draft**. The queue keeps the original and corrected inputs with their respective outcomes. A verified draft uses **Refile corrected JSON**.
+
+Each draft receives the ordered ICD-10 codes, types, and severities. Extra fields in a client record are retained in that client's **Filing history**. Use the SmartCare form directly for fields outside the filing schema, such as Remission or Rule Out. The standalone bookmark and TypeScript API take one client record per call.
+
+### Read batch results from the launcher
+
+Use **Download results JSON** for a batch, or call `await window.getSmartCareBatchResults()` in the signed-in launcher tab with a chart open. The call returns one report per imported batch for the current operator, including archived entries. Each case includes `clientId`, `submitted`, the latest `status`, `filed`, `needsAttention`, and `nextAction`. Results also include a document ID, failing ICD-10 code, and explanation when available. `submitted` means the launcher started a filing attempt. `filed` means SmartCare verified an unsigned draft, including an existing matching draft reported as `already_filed`.
+
+The batch list highlights **Error** and **Earlier error** in yellow. A successful retry keeps the earlier explanation visible. The JSON includes the most recent failure in `lastFailure`, with a short `summary`, full `reason` when recorded, and input version. The `attempts` array preserves the outcome for each submission in order.
+
+Verified requests in a batch appear in **Batch filing history**. Queued and unsuccessful requests remain in the active batch list. Both views can download the report for the whole batch. Click **×** next to the batch to archive its remaining requests once each has an outcome. Archiving keeps the request data and results in the launcher and leaves the saved SmartCare documents as they are.
 
 ## Call filing from TypeScript
 

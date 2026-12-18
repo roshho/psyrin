@@ -1,0 +1,219 @@
+{
+  "clients": [
+    {
+      "clientId": "14824",
+      "encounter": {
+        "reference": "SYNTHETIC-14824",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary"
+        }
+      ]
+    },
+    {
+      "clientId": "50201",
+      "encounter": {
+        "reference": "SYNTHETIC-50201",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "Low"
+        }
+      ]
+    },
+    {
+      "clientId": "50202",
+      "encounter": {
+        "reference": "SYNTHETIC-50202",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": " f33.1 ",
+          "type": " Primary ",
+          "severity": "Medium"
+        }
+      ]
+    },
+    {
+      "clientId": "50203",
+      "encounter": {
+        "reference": "SYNTHETIC-50203",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "High"
+        }
+      ]
+    },
+    {
+      "clientId": "50204",
+      "encounter": {
+        "reference": "SYNTHETIC-50204",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "Low"
+        },
+        {
+          "icd10": "F41.1",
+          "type": "Additional"
+        }
+      ]
+    },
+    {
+      "clientId": "50212",
+      "diagnoses": [
+        {
+          "icd10": "F99.99",
+          "type": "Primary"
+        }
+      ]
+    },
+    {
+      "clientId": "50205",
+      "encounter": {
+        "reference": "SYNTHETIC-50205",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "Low"
+        },
+        {
+          "icd10": "F41.1",
+          "type": "Additional",
+          "severity": "Low"
+        }
+      ]
+    },
+    {
+      "clientId": "50206",
+      "encounter": {
+        "reference": "SYNTHETIC-50206",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": " f33.1 ",
+          "type": " Primary ",
+          "severity": "Low"
+        },
+        {
+          "icd10": "F41.1",
+          "type": "Additional",
+          "severity": "Medium"
+        }
+      ]
+    },
+    {
+      "clientId": "50207",
+      "encounter": {
+        "reference": "SYNTHETIC-50207",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "Low"
+        },
+        {
+          "icd10": "F41.1",
+          "type": "Additional",
+          "severity": "High"
+        }
+      ]
+    },
+    {
+      "clientId": "50208",
+      "encounter": {
+        "reference": "SYNTHETIC-50208",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "Low"
+        },
+        {
+          "icd10": "Z59.00",
+          "type": "Provisional",
+          "severity": ""
+        }
+      ]
+    },
+    {
+      "clientId": "50209",
+      "encounter": {
+        "reference": "SYNTHETIC-50209",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "Low"
+        },
+        {
+          "icd10": "Z59.00",
+          "type": "Provisional",
+          "severity": "Low"
+        }
+      ]
+    },
+    {
+      "clientId": "50210",
+      "encounter": {
+        "reference": "SYNTHETIC-50210",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": " f33.1 ",
+          "type": " Primary ",
+          "severity": "Low"
+        },
+        {
+          "icd10": "Z59.00",
+          "type": "Provisional",
+          "severity": "Medium"
+        }
+      ]
+    },
+    {
+      "clientId": "50211",
+      "encounter": {
+        "reference": "SYNTHETIC-50211",
+        "notes": "Local test data"
+      },
+      "diagnoses": [
+        {
+          "icd10": "F33.1",
+          "type": "Primary",
+          "severity": "Low"
+        },
+        {
+          "icd10": "Z59.00",
+          "type": "Provisional",
+          "severity": "High"
+        }
+      ]
+    }
+  ]
+}

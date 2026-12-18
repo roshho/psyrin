@@ -1,0 +1,38 @@
+[
+  {
+    "clientId": "14824",
+    "diagnoses": [
+      {
+        "icd10": "F33.1",
+        "type": "Primary",
+        "severity": "Medium"
+      },
+      {
+        "icd10": "F41.1",
+        "type": "Additional"
+      },
+      {
+        "icd10": "Z59.00",
+        "type": "Provisional"
+      }
+    ]
+  },
+  {
+    "clientId": "14824",
+    "diagnoses": [
+      {
+        "icd10": "F33.1",
+        "type": "Primary",
+        "severity": "Medium"
+      },
+      {
+        "icd10": "F41.1",
+        "type": "Additional"
+      },
+      {
+        "icd10": "Z59.00",
+        "type": "Provisional"
+      }
+    ]
+  }
+]
