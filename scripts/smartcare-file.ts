@@ -4,6 +4,7 @@ type SmartCarePhase = import("./smartcare-api.mjs").SmartCarePhase;
 type SmartCareFilingOptions = import("./smartcare-api.mjs").SmartCareFilingOptions & {
   onCheckpointWarning?: (clientId: string, changes: string[]) => void;
   confirmedChart?: string;
+  queueFiling?: boolean;
 };
 
 type SmartCareTrace = {
@@ -366,15 +367,17 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     const draft = await smartCareInspectDrafts(input, existing, run);
     if (draft.status !== "no_draft" && draft.status !== "matching_draft") return draft;
     const pendingBeforeFiling = await getPending();
+    const pendingEvidence = options?.queueFiling && pendingBeforeFiling.length
+      ? { pendingItemIds: pendingBeforeFiling.map(item => item.id) } : {};
     if (draft.status === "matching_draft") {
       const reason = "Unsigned validation evidence for the matching draft's stored version is unavailable.";
       return {
-        status: "filing_blocked", clientId, matchingDocumentId: draft.documentId,
+        status: "filing_blocked", clientId, matchingDocumentId: draft.documentId, ...pendingEvidence,
         reason: pendingBeforeFiling.length ? `${reason} SmartCare also has pending work that needs review.` : reason,
       };
     }
     if (pendingBeforeFiling.length) {
-      return { status: "filing_blocked", clientId, reason: "SmartCare already has pending work that needs review." };
+      return { status: "filing_blocked", clientId, ...pendingEvidence, reason: "SmartCare already has pending work that needs review." };
     }
 
     const baseline = await hash(snapshot(existing));
@@ -430,11 +433,12 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     }
 
     function recoveryResult(attempt: Attempt, error: unknown): SmartCareFilingResult {
+      const pendingEvidence = options?.queueFiling && attempt.pendingId ? { pendingItemIds: [attempt.pendingId] } : {};
       if (error instanceof SmartCareContextError) {
-        return { ...error.failure, status: "recovery_required" };
+        return { ...error.failure, status: "recovery_required", ...pendingEvidence };
       }
       return {
-        status: "recovery_required", clientId, documentId: attempt.documentId,
+        status: "recovery_required", clientId, documentId: attempt.documentId, ...pendingEvidence,
         ...(error instanceof PendingReview ? { pendingReviewId: error.pendingId } : {}),
         reason: workflowReason(error, "The filing state could not be confirmed."),
       };

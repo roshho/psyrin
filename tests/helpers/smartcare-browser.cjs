@@ -63,6 +63,7 @@ const legacyApproval = {
     1: simulatedAccount(["14815", "14824", "14838", "14840", "14873"], legacyOperations),
     2: simulatedAccount(["14815"], legacyOperations),
     51: simulatedAccount(["14824"], legacyOperations),
+    52: simulatedAccount(["14824"], legacyOperations),
   },
 };
 

@@ -12,7 +12,7 @@ npm run demo
 ```
 
 1. Sign in to SmartCare in the launcher window, open scratch client `14815` or the assigned training chart, and review any Flag Alert.
-2. Click **Use sample JSON** in the panel or select your own diagnosis file. Confirm the chart review and click **File unsigned draft**.
+2. Click **Use sample JSON** in the panel or select your own diagnosis file to add it to the filing queue. Select the entry, confirm the chart review, and click **File unsigned draft**.
 3. After the panel reports **Filed**, reopen the reported document in SmartCare’s **Documents** list and check that it is **In Progress**. An identical submission verifies the same draft and reports **Already filed**.
 
 The launcher builds the earlier assignment runner from a pinned commit and loads it in the signed-in training tab. In-tab HTTP requests use SmartCare’s browser-managed session and current chart. The demo keeps its own Chrome profile so a retry can recover its filing checkpoint. Set `CHROME_PATH` if Chrome is installed at a custom location. The scratch sample uses `F33.1` Primary with Low severity and `F41.1` Additional. [Live verification](docs/smartcare-exploration.md#live-launcher-verification)
@@ -31,14 +31,14 @@ In the same launcher profile, click **Use sample JSON**, confirm the chart, and 
 
 ## Build and test locally
 
-Install Node.js 24, then run these commands from the repository root. `npm ci` installs the versions pinned in [package-lock.json](package-lock.json).
+Install Node.js 24 and Chrome, then run these commands from the repository root. `npm ci` installs the versions pinned in [package-lock.json](package-lock.json).
 
 ```sh
 npm ci
 npm test
 ```
 
-`npm test` builds the browser files and runs the filing and recovery tests against simulated SmartCare responses. The tests run entirely in Node.js. To build the browser files without running the tests, run `npm run build`.
+`npm test` builds the browser files and runs the filing and recovery tests against simulated SmartCare responses. The launcher queue tests open headless Chrome and use the same simulated chart. Set `CHROME_PATH` for a custom Chrome installation. To build the browser files without running the tests, run `npm run build`.
 
 ## Diagnosis JSON
 

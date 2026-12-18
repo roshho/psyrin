@@ -3,6 +3,7 @@ const { createHash } = require("node:crypto");
 const { mkdir, mkdtemp, readFile, rename, rm, writeFile } = require("node:fs/promises");
 const { join, relative } = require("node:path");
 const { promisify } = require("node:util");
+const ts = require("typescript");
 
 const run = promisify(execFile);
 const root = join(__dirname, "..");
@@ -12,21 +13,22 @@ const patchPath = join(__dirname, "smartcare-sandbox.patch");
 const revision = "b99429c541e503e0fcad1ff1b1445fe78e2bbc7c";
 const files = [
   "tsconfig.json", "tsconfig.panel.json", "scripts/smartcare-api.mts", "scripts/smartcare-readback.ts",
-  "scripts/smartcare-preflight.ts", "scripts/smartcare-file.ts", "scripts/smartcare-panel.ts",
+  "scripts/smartcare-preflight.ts", "scripts/smartcare-file.ts",
 ];
 
 async function buildSandboxPanel() {
   const cache = join(output, "smartcare-sandbox.cache");
-  const [builder, patch, cached] = await Promise.all([
+  const [builder, patch, panel, cached] = await Promise.all([
     readFile(__filename),
     readFile(patchPath),
+    readFile(join(__dirname, "smartcare-panel.ts"), "utf8"),
     readFile(cache, "utf8").catch(error => {
       if (error.code !== "ENOENT") throw error;
       return "";
     }),
   ]);
-  const digest = createHash("sha256").update(revision).update(require("typescript/package.json").version)
-    .update(builder).update(patch).digest("hex");
+  const digest = createHash("sha256").update(revision).update(ts.version)
+    .update(builder).update(patch).update(panel).digest("hex");
   const header = `${digest}\n`;
   if (cached.startsWith(header)) return cached.slice(header.length);
 
@@ -50,11 +52,16 @@ async function buildSandboxPanel() {
       throw new Error(`Could not apply the sandbox runner changes. ${error.stderr?.trim() || error.message}`);
     }
     try {
+      const path = join(directory, "tsconfig.panel.json");
+      const config = JSON.parse(await readFile(path, "utf8"));
+      config.files = config.files.filter(file => file !== "scripts/smartcare-panel.ts");
+      await writeFile(path, JSON.stringify(config));
       await run(process.execPath, [require.resolve("typescript/bin/tsc"), "--project", "tsconfig.panel.json"], { cwd: directory });
     } catch (error) {
       throw new Error(error.stdout?.trim() || error.message);
     }
-    const bundle = await readFile(join(directory, "dist", "smartcare.js"), "utf8");
+    const runner = await readFile(join(directory, "dist", "smartcare.js"), "utf8");
+    const bundle = runner + ts.transpileModule(panel, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const temporaryCache = join(directory, "smartcare-sandbox.cache");
     await writeFile(temporaryCache, header + bundle);
     await rename(temporaryCache, cache);

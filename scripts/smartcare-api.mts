@@ -40,7 +40,7 @@ export type SmartCareFilingResult = (
   | { status: "filing_failed"; clientId: string; reason: string }
   | { status: "recovery_required"; clientId: string; documentId?: string; pendingReviewId?: string; reason: string }
   | ({ status: "recovery_required"; clientId?: never; documentId?: never; pendingReviewId?: never } & SmartCareRequestDiagnostic)
-) & { checkpointChanges?: string[] };
+) & { checkpointChanges?: string[]; pendingItemIds?: string[] };
 
 export type SmartCarePhase = "preflight" | "check_chart" | "recovery" | "stage" | "save" | "verify";
 export type SmartCareTiming = {

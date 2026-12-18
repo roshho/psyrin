@@ -1,13 +1,15 @@
 const { spawn } = require("node:child_process");
 const { EventEmitter, once } = require("node:events");
 const { existsSync } = require("node:fs");
-const { mkdir, mkdtemp, rm } = require("node:fs/promises");
-const { homedir, tmpdir } = require("node:os");
+const { mkdir } = require("node:fs/promises");
+const { homedir } = require("node:os");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { hiddenInput, panelSource } = require("../tests/helpers/smartcare-browser.cjs");
 const { chartContext, clientId, diagnoses, simulateSmartCare } = require("../tests/helpers/smartcare-filing.cjs");
 const { buildSandboxPanel } = require("./build-smartcare-sandbox.cjs");
+const { createFilingQueue } = require("./smartcare-filing-queue.cjs");
+const { attachFilingQueue } = require("./smartcare-queue-connection.cjs");
 
 const sandboxUrl = new URL("https://dtappleseedsc.smartcarenet.com/AppleseedSmartcareTrain/");
 
@@ -47,7 +49,7 @@ function connect(chrome) {
         if (message.error) request.reject(new Error(message.error.message));
         else request.resolve(message.result);
       } else if (message.method) {
-        events.emit(message.method, message.params);
+        events.emit(message.method, message.params, message.sessionId);
       }
     }
   });
@@ -86,7 +88,7 @@ function demoPages(browser) {
       button { font: inherit; font-weight: 650; color: white; background: #076c70;
         border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; }
     </style>
-    <script src="/demo/chart.js" defer></script><script src="/demo/panel.js" defer></script>
+    <script src="/demo/chart.js" defer></script>
     </head><body><header>SmartCare filing demo</header><main>
     <h1>${chartContext.CurrentClientName} · ${clientId}</h1>
     <p>Simulated chart. Use the sample to file and verify an unsigned draft.</p>
@@ -105,17 +107,18 @@ function demoPages(browser) {
   return new Map([
     [browser.location.pathname, { body: chart, contentType: "text/html; charset=utf-8" }],
     ["/demo/chart.js", { body: setup, contentType: "text/javascript; charset=utf-8" }],
-    ["/demo/panel.js", { body: panelSource(browser), contentType: "text/javascript; charset=utf-8" }],
   ]);
 }
 
-function simulation(cleanups) {
-  const { browser } = simulateSmartCare({ after: cleanup => cleanups.push(cleanup) }, {
+function simulation(cleanups, options) {
+  const fixture = simulateSmartCare({ after: cleanup => cleanups.push(cleanup) }, {
     beforeRequest: () => delay(45),
+    ...options,
   });
+  const { browser } = fixture;
   const pages = demoPages(browser);
 
-  async function prepare(tab, events) {
+  async function prepare(tab, events, sessionId) {
     async function respond({ requestId, request }) {
       const url = new URL(request.url);
       if (url.origin !== browser.location.origin) {
@@ -142,11 +145,17 @@ function simulation(cleanups) {
       });
     }
 
-    events.on("Fetch.requestPaused", request => respond(request).catch(() => {}));
+    events.on("Fetch.requestPaused", (request, session) => {
+      if (session === sessionId) respond(request).catch(() => {});
+    });
     await tab("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   }
 
-  return { url: browser.location.href, flags: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"], prepare };
+  return {
+    url: browser.location.href, application: browser.location.href, fixture, prepare,
+    flags: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"],
+    source: `document.addEventListener("DOMContentLoaded", () => { ${panelSource(browser)}\n }, { once: true });`,
+  };
 }
 
 async function sandboxPanelSource() {
@@ -156,6 +165,7 @@ async function sandboxPanelSource() {
     const origin = ${JSON.stringify(sandboxUrl.origin)};
     const appPath = ${JSON.stringify(path)};
     const application = ${JSON.stringify(sandboxUrl.pathname)};
+    const sandboxQueuePanel = true;
     const onTrainingPage = () => location.origin === origin && location.pathname === appPath;
     if (window !== top || !onTrainingPage()) return;
     const sendRequest = globalThis.fetch.bind(globalThis);
@@ -200,24 +210,20 @@ async function sandboxPanelSource() {
 }
 
 async function sandbox() {
-  const source = await sandboxPanelSource();
   return {
     url: sandboxUrl.href,
+    application: new URL("BasePages/Application.aspx", sandboxUrl).href,
     flags: [],
-    async prepare(tab) {
-      await tab("Page.enable");
-      await tab("Page.addScriptToEvaluateOnNewDocument", { source });
-    },
+    source: await sandboxPanelSource(),
   };
 }
 
-async function startDemo({ headless = false, live = false } = {}) {
+async function startDemo({ headless = false, live = false, profile, fixtureOptions } = {}) {
   const cleanups = [];
-  const mode = live ? await sandbox() : simulation(cleanups);
-  const profile = live
-    ? join(homedir(), ".config", "psyrin", "sandbox-chrome")
-    : await mkdtemp(join(tmpdir(), "psyrin-demo-"));
-  if (live) await mkdir(profile, { recursive: true, mode: 0o700 });
+  const mode = live ? await sandbox() : simulation(cleanups, fixtureOptions);
+  const environment = live ? "training" : "simulation";
+  profile ??= join(homedir(), ".config", "psyrin", live ? "sandbox-chrome" : "simulated-chrome");
+  await mkdir(profile, { recursive: true, mode: 0o700 });
   const args = [
     `--user-data-dir=${profile}`, "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
     "--disable-background-networking", ...mode.flags, "about:blank",
@@ -225,9 +231,8 @@ async function startDemo({ headless = false, live = false } = {}) {
   if (headless) args.unshift("--headless");
   const chrome = spawn(chromeExecutable(), args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   const { send, events, closed } = connect(chrome);
-  const done = closed.finally(async () => {
+  const done = closed.finally(() => {
     for (const cleanup of cleanups) cleanup();
-    if (!live) await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
   // A startup error can reject both the current command and the browser's lifetime.
   done.catch(() => {});
@@ -239,10 +244,16 @@ async function startDemo({ headless = false, live = false } = {}) {
     const { sessionId } = await send("Target.attachToTarget", { targetId: page.targetId, flatten: true });
     const tab = (method, params) => send(method, params, sessionId);
 
-    await mode.prepare(tab, events);
+    if (mode.prepare) await mode.prepare(tab, events, sessionId);
+    if (!live) {
+      // Each simulated launcher starts a new fixture, with no documents to which an old checkpoint could refer.
+      await tab("Storage.clearDataForOrigin", { origin: new URL(mode.url).origin, storageTypes: "local_storage" });
+    }
+    const queue = createFilingQueue(profile, environment, mode.application);
+    await attachFilingQueue(tab, events, sessionId, mode.application, queue, mode.source);
     const { errorText } = await tab("Page.navigate", { url: mode.url });
     if (errorText) throw new Error(errorText);
-    return { tab, done, close: () => send("Browser.close").catch(() => {}) };
+    return { tab, done, fixture: mode.fixture, close: () => send("Browser.close").catch(() => {}) };
   } catch (error) {
     chrome.kill();
     await done.catch(() => {});

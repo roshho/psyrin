@@ -19,7 +19,7 @@ test("the sandbox launcher limits panel loading to the training application", as
   }
 });
 
-test("the sandbox launcher enables the earlier panel when the training chart becomes active", async t => {
+test("the sandbox launcher enables the filing queue when the training chart becomes active", async t => {
   const dom = new JSDOM('<input id="BrowserWindowTimeStamp" value="test-tab">', {
     url: `${app}?scId=17`, runScripts: "outside-only",
   });
@@ -30,6 +30,12 @@ test("the sandbox launcher enables the earlier panel when the training chart bec
   dom.window.setInterval = callback => { checkForChart = callback; return 1; };
   dom.window.clearInterval = () => { cleared = true; };
   dom.window.fetch = () => assert.fail("Loading the sandbox panel must send zero additional requests.");
+  dom.window.launcherQueue = {
+    chart() {
+      if (dom.window.ClientID) return { clientId: String(dom.window.ClientID), key: "test-chart" };
+    },
+    async request() { return []; },
+  };
   vm.runInContext(await sandboxPanelSource(), dom.getInternalVMContext());
 
   checkForChart();
@@ -41,14 +47,16 @@ test("the sandbox launcher enables the earlier panel when the training chart bec
     globalBannerTabIndex: 2, ApplicationLoggedInUserID: 51 });
   checkForChart();
   const { shadowRoot } = dom.window.document.getElementById(panelId);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(cleared, true);
   assert.equal(shadowRoot.querySelector("#chart").textContent, "Current client 14824");
   assert.equal(shadowRoot.querySelector('input[type="file"]').disabled, false);
   assert.equal(shadowRoot.querySelector("#use-sample").textContent, "Use sample JSON");
+  assert.equal(shadowRoot.querySelector("#filing-queue").hidden, false);
   assert.equal(shadowRoot.querySelector('button[type="submit"]').disabled, true);
 });
 
-test("only an unchanged scratch baseline authorizes a fresh run after the demo draft is deleted", async t => {
+test("the pinned runner checks the scratch baseline and blocks queue-initiated corrections", async t => {
   const source = await sandboxPanelSource();
   const documents = ["346567", "346580", "346634"].map(documentId => ({ documentId, status: "In Progress", version: "1" }));
   const diagnoses = [{ icd10: "F33.1", type: "Primary", severity: "Low" }, { icd10: "F41.1", type: "Additional" }];
@@ -63,9 +71,10 @@ test("only an unchanged scratch baseline authorizes a fresh run after the demo d
     { name: "the saved draft is gone and the earlier scratch work remains", listed: documents, pendingId: "237", allow: true },
     { name: "a new pending edit is present", listed: documents, pendingId: "311", allow: false },
     { name: "another saved draft is missing", listed: documents.slice(1), pendingId: "237", allow: false },
+    { name: "a queued original filing cannot correct an earlier filing", listed: documents, queuedCorrection: true },
   ];
 
-  for (const { name, listed, pendingId, allow } of cases) await t.test(name, async subtest => {
+  for (const { name, listed, pendingId, allow, queuedCorrection } of cases) await t.test(name, async subtest => {
     const dom = new JSDOM('<input id="BrowserWindowTimeStamp" value="test-tab">', { url: app, runScripts: "outside-only" });
     subtest.after(() => dom.window.close());
     const window = dom.window;
@@ -74,6 +83,7 @@ test("only an unchanged scratch baseline authorizes a fresh run after the demo d
       globalBannerTabIndex: 2, ApplicationLoggedInUserID: 51, TextEncoder, AbortSignal,
       setInterval(callback) { checkForChart = callback; return 1; }, clearInterval() {},
       async fetch(url) {
+        assert.equal(queuedCorrection, undefined, "The queue filing must stop before pending checks or writes.");
         assert.equal(url.searchParams.get("FunctionName"), "GetUnsavedChangesList");
         const handler = `OpenUnsavedChangesDocument(0,978,unescape('Diagnosis'),0,unescape('Scratch Client'),14815,14815,0,unescape('Diagnosis Document'),0,${pendingId},346634)`;
         const response = new Response(JSON.stringify({ UnsavedChangeId: 0, UnsavedChangeHTML: `<a onclick="${handler}">Pending</a>` }));
@@ -86,15 +96,21 @@ test("only an unchanged scratch baseline authorizes a fresh run after the demo d
     vm.runInContext(source, dom.getInternalVMContext());
     checkForChart();
     window.localStorage.setItem(checkpointKey, savedCheckpoint);
-    window.smartCarePrepare = async () => ({ status: "prepared", clientId: "14815", diagnoses, documents: listed, mappings: new Map() });
+    const requested = queuedCorrection ? [{ ...diagnoses[0], severity: "High" }, diagnoses[1]] : diagnoses;
+    window.smartCarePrepare = async () => ({
+      status: "prepared", clientId: "14815", diagnoses: requested, documents: listed, mappings: new Map(),
+    });
     window.smartCareReadback = async ({ documentId }) => documentId
       ? { status: "not_in_list_response", documentId }
       : { status: "listed", documents: listed };
     // Stop just before a new filing so this test exercises only reset and checkpoint handling.
     window.smartCareInspectDrafts = async () => ({ status: "filing_blocked" });
 
-    const result = await window.smartCareFileDiagnosisDraft({ clientId: "14815", diagnoses });
-    assert.equal(result.status, allow ? "filing_blocked" : "recovery_required");
+    const input = { clientId: "14815", diagnoses: requested };
+    const result = queuedCorrection
+      ? await window.smartCareFile({ text: async () => JSON.stringify(input) }, { queueFiling: true })
+      : await window.smartCareFileDiagnosisDraft(input);
+    assert.equal(result.status, queuedCorrection ? "draft_conflict" : allow ? "filing_blocked" : "recovery_required");
     assert.equal(window.localStorage.getItem(checkpointKey), allow ? null : savedCheckpoint);
   });
 });
