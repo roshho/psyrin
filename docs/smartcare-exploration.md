@@ -82,6 +82,12 @@ The live fault harness admitted the three known starting drafts on scratch clien
 
 **Verified in training.** Direct HTTP edits to disposable draft `346636` kept the same document ID. SmartCare saved an empty draft before returning a validation error. Reinstating the original ordered rows restored the same In Progress draft. A second trial injected a validation rejection after SmartCare processed the correction through the earlier filing runner. The runner restored the prior rows on `346636`, returned `filing_failed`, and independently verified the restored rows. SmartCare can return a pending overlay even when the editor request specifies a saved document ID. The current runner distinguishes the two using the response metadata. Fresh reads after cleanup confirmed the three original scratch drafts and their existing pending item `237`.
 
+### Live checked refile
+
+**Verified in training.** The first checked-refile test on scratch draft `346641` stopped before saving because a saved-editor request returned Unsaved Changes item `261`. After the operator discarded that item, Retry checked the original rows and revision and returned **Already filed**. [Recording of the original recovery stop](images/smartcare/live-refile-recovery.mp4)
+
+The updated launcher uses SmartCare’s native unsigned update with the verified document dataset and no pending item. It checks the persisted revision and ordered rows immediately before sending the update, then checks the independently saved result. On client `14815`, the panel changed `346641` to `F33.1` Primary with Low severity followed by `Z59.00` Provisional. A second checked refile restored the original `F41.1` Additional row. Both reads confirmed the same document ID, version `1`, and **In Progress** status. The Documents list stayed the same, and the final Unsaved Changes list contained only the existing item `237` for draft `346634`. [Live checked refile recording](images/smartcare/live-checked-refile.mp4)
+
 ## Next steps
 
 1. Find a durable SmartCare link between a new saved document and the consumed pending item. Read-only inspection of the native scratch editor found saved document and version IDs, revision and audit timestamps, and the current Unsaved Changes state. It did not expose the consumed pending ID. The native version view starts from a version ID already obtained from the saved document, so it provides no independent link to the filing attempt. That link is needed before an automated correction can change a differing draft after a lost initial final-save response.

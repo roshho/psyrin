@@ -36,7 +36,8 @@ async function waitFor(demo, expression) {
 
 async function openDemo(t, options) {
   const profile = options?.profile ?? await mkdtemp(join(tmpdir(), "psyrin-queue-test-"));
-  const demo = await startDemo({ headless: true, ...options, profile });
+  const fixtureOptions = { legacyAmendments: true, ...options?.fixtureOptions };
+  const demo = await startDemo({ headless: true, ...options, fixtureOptions, profile });
   t.after(async () => {
     await demo.close();
     await demo.done;
@@ -405,6 +406,70 @@ async function fileSample(demo) {
   await waitFor(demo, finished("Filed"));
 }
 
+test("checked Refile replaces ordered rows using the native unsigned update without autosaving", async t => {
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: { legacyAmendments: false, overlaySavedEditor: true } });
+  await fileSample(demo);
+  const changedRows = [
+    { icd10: "Z59.00", type: "Primary" },
+    { icd10: "F33.1", type: "Additional", severity: "Low" },
+    { icd10: "F41.1", type: "Provisional" },
+    { icd10: "Z59.00", type: "Additional" },
+  ];
+  const writes = demo.fixture.writes().length;
+  await selectCorrection(t, demo, changedRows);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Filed"));
+  assert.deepEqual(demo.fixture.writes().slice(writes), ["update"]);
+  assert.deepEqual(demo.fixture.state().documents.map(({ documentId, status, rows }) => ({ documentId, status, rows })),
+    [{ documentId, status: "In Progress", rows: storedRows(changedRows) }]);
+  assert.equal(demo.fixture.state().pending, undefined);
+
+  await selectCorrection(t, demo, correctedRows);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Filed"));
+  assert.deepEqual(demo.fixture.state().documents.map(doc => doc.rows), [storedRows(correctedRows)]);
+  assert.deepEqual(demo.fixture.writes().slice(writes), ["update", "update"]);
+});
+
+test("checked Refile detects a same-version edit before the native unsigned update", async t => {
+  let demo, arm = false, reads = 0;
+  demo = await openDemo(t, { pinned: true, fixtureOptions: {
+    legacyAmendments: false, overlaySavedEditor: true,
+    afterRequest({ path, action }) {
+      if (arm && path === "Documents.aspx" && action === "" && ++reads === 2) demo.fixture.editSaved(clinicianRows);
+    },
+  } });
+  await fileSample(demo);
+  const writes = demo.fixture.writes();
+  await selectCorrection(t, demo);
+  arm = true;
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Conflict with filed JSON"));
+  assert.deepEqual(demo.fixture.state().documents.map(doc => doc.rows), [storedRows(clinicianRows)]);
+  assert.deepEqual(demo.fixture.writes(), writes);
+});
+
+test("Retry verifies a native checked refile after SmartCare loses the update response", async t => {
+  let updates = 0;
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: {
+    legacyAmendments: false, overlaySavedEditor: true,
+    afterRequest({ action }) {
+      if (action === "update" && ++updates === 2) throw new Error("The native update response was lost.");
+    },
+  } });
+  await fileSample(demo);
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Recovery required"));
+  const writes = demo.fixture.writes();
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Already filed"));
+  assert.deepEqual(demo.fixture.writes(), writes);
+  assert.deepEqual(demo.fixture.state().documents.map(({ documentId, status, rows }) => ({ documentId, status, rows })),
+    [{ documentId, status: "In Progress", rows: storedRows(correctedRows) }]);
+  assert.equal(demo.fixture.state().pending, undefined);
+});
+
 test("Retry after interrupted staging verifies the original draft and lets the operator refile explicitly", async t => {
   let interrupt = true;
   const demo = await openDemo(t, { pinned: true, fixtureOptions: {
@@ -434,6 +499,46 @@ test("Retry after interrupted staging verifies the original draft and lets the o
   await waitFor(demo, finished("Filed"));
   assert.deepEqual(demo.fixture.state().documents.map(({ documentId, status, rows }) => ({ documentId, status, rows })),
     [{ documentId, status: "In Progress", rows: storedRows(correctedRows) }]);
+});
+
+test("Retry reconciles an explicitly discarded amendment after the saved editor was masked by autosave", async t => {
+  const demo = await openDemo(t, { pinned: true, fixtureOptions: { overlaySavedEditor: true } });
+  await fileSample(demo);
+  const original = demo.fixture.state().documents;
+  await selectCorrection(t, demo);
+  await confirmCorrection(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /saved draft or revision/);
+  assert.equal(demo.fixture.writes().at(-1), "Autosave");
+  const writes = demo.fixture.writes();
+  await reviewAndFile(demo);
+  await waitFor(demo, `!${panel}.querySelector("#recovery").hidden && !${panel}.querySelector("#close-panel").disabled`);
+
+  await evaluate(demo, `${panel}.querySelector("#discard-confirmed").click()`);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.ok(demo.fixture.state().pending, "Confirmation cannot bypass a pending edit that still exists.");
+
+  demo.fixture.discardPending(pendingId);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Recovery required"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /Confirm the discard/);
+
+  await evaluate(demo, `${panel}.querySelector("#discard-confirmed").click()`);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Failed"));
+  assert.match(await evaluate(demo, `${panel}.querySelector("#queue-reason").textContent`), /pending correction was discarded.*Confirm refile/);
+  assert.deepEqual(demo.fixture.state(), { documents: original, pending: undefined });
+  assert.deepEqual(demo.fixture.writes(), writes);
+
+  await evaluate(demo, `
+    const originalInput = ${panel}.querySelector("#queue-input");
+    originalInput.value = "1";
+    originalInput.dispatchEvent(new Event("change"));
+  `);
+  await reviewAndFile(demo);
+  await waitFor(demo, finished("Already filed"));
+  assert.deepEqual(demo.fixture.writes(), writes);
 });
 
 test("Retry independently validates and reads back a correction whose update response was lost", async t => {

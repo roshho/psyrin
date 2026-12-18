@@ -199,7 +199,7 @@ async function simulation(cleanups, options, pinned, fixture) {
     url: browser.location.href, application: browser.location.href, fixture, prepare,
     flags: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"],
     source: pinned
-      ? await sandboxPanelFor(new URL("../", browser.location))
+      ? await sandboxPanelFor(new URL("../", browser.location), !options?.legacyAmendments)
       : `document.addEventListener("DOMContentLoaded", () => { ${panelSource(browser)}\n }, { once: true });`,
   };
 }
@@ -208,7 +208,7 @@ async function sandboxPanelSource() {
   return sandboxPanelFor(sandboxUrl);
 }
 
-async function sandboxPanelFor(applicationUrl) {
+async function sandboxPanelFor(applicationUrl, directRefile = true) {
   const bundle = await buildSandboxPanel();
   const path = `${applicationUrl.pathname}BasePages/Application.aspx`;
   return `(() => {
@@ -216,6 +216,7 @@ async function sandboxPanelFor(applicationUrl) {
     const appPath = ${JSON.stringify(path)};
     const application = ${JSON.stringify(applicationUrl.pathname)};
     const sandboxQueuePanel = true;
+    const sandboxDirectRefile = ${directRefile};
     const onTrainingPage = () => location.origin === origin && location.pathname === appPath;
     if (window !== top || !onTrainingPage()) return;
     const sendRequest = globalThis.fetch.bind(globalThis);
