@@ -108,11 +108,9 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
           }
           case "GetUnsavedChangesList": {
             const listed = [...pending.values()].filter(item => item.id !== fixture.omittedPendingId);
-            data = JSON.stringify({ UnsavedChangeId: 0, UnsavedChangeHTML: listed.map(item => {
-              const entry = pendingEntry({ ...item, clientId: item.client });
-              return fixture.listToken && item.token ? entry.replace(`${item.id},0)`,
-                `${item.id},0,'',unescape('PsyrinFilingAttempt%3D${item.token}'))`) : entry;
-            }).join("") });
+            data = JSON.stringify({ UnsavedChangeId: 0, UnsavedChangeHTML: listed.map(item => pendingEntry({
+              ...item, clientId: item.client, token: fixture.listToken ? item.token : undefined,
+            })).join("") });
             break;
           }
           case "new":

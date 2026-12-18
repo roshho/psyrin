@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { test } = require("node:test");
 const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documentGrid, metadata, editor, pendingEntry,
   filingScope, filingCheckpointKey } =
@@ -8,6 +8,15 @@ const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documen
 const diagnoses = [{ icd10: "A01.0", type: "Primary" }];
 const input = { clientId: "4101", diagnoses };
 const file = new Blob([JSON.stringify(input)]);
+
+test("SmartCare response HTML is parsed in a detached document without a browsing context", t => {
+  const tab = openTab(t, {});
+  const fragment = tab.parseSmartCareHtml('<p id="parsed-response">Response data</p>');
+
+  assert.equal(fragment.ownerDocument.defaultView, null);
+  assert.equal(fragment.querySelector("#parsed-response").textContent, "Response data");
+  assert.equal(tab.document.getElementById("parsed-response"), null);
+});
 
 test("the shipped SmartCare scripts deny a signed-in-looking tab without deployment approval", async t => {
   let requests = 0;
@@ -280,12 +289,11 @@ const pendingListEvidence = {
 const localPending = { id: "87211", clientId: "4101", documentId: "0" };
 const readThroughPending = ["open", "page", "catalog", "open", "page", "pending"];
 const recoveryReads = ["open", "page", "pending"];
-const recoveryToken = "62b4ca38-b8a1-4b80-a6e1-a287e5aa4afe";
+const recoveryToken = randomUUID();
 const pendingCheckpoint = JSON.stringify({ scope: filingScope(documentsApproval, "4101", "81"),
   baseline: createHash("sha256").update("[]").digest("hex"), inputHash: "a".repeat(64), pendingId: localPending.id,
   autosaveToken: recoveryToken });
-const ownedPending = pendingEntry(localPending).replace("87211,0)",
-  `87211,0,'',unescape('PsyrinFilingAttempt%3D${recoveryToken}'))`);
+const ownedPending = pendingEntry({ ...localPending, token: recoveryToken });
 
 for (const [name, listEvidence] of [
   ["missing approval", undefined],
@@ -353,7 +361,7 @@ for (const [name, overrides] of [
   ["a repeated pending ID", { UnsavedChangeHTML: pendingEntry(localPending).repeat(2) }],
   ["a conflicting envelope pending ID", { UnsavedChangeId: "87212" }],
   ["conflicting document references", {
-    UnsavedChangeHTML: pendingEntry({ ...localPending, documentId: "87212" }).replace("87211,0)", "87211,87213)"),
+    UnsavedChangeHTML: pendingEntry({ ...localPending, linkedDocumentId: "87212", documentId: "87213" }),
   }],
 ]) {
   test(`recovery stops at Unsaved Changes for ${name}`, async t => {

@@ -113,9 +113,11 @@ function documentGrid(documents) {
   return `<table id="GridViewDocumentListRadGrid">${rows.join("")}</table>`;
 }
 
-function pendingEntry({ id, clientId, documentId, screen = "978", html }) {
+function pendingEntry({ id, clientId, documentId, linkedDocumentId = "0", screen = "978", html, token }) {
+  const filters = token ? `%5e%23text%3dPsyrinFilingAttempt%3d${token}` : "";
   return html ?? `<a href="#" onclick="OpenUnsavedChangesDocument(0,${screen},unescape('Training%20draft'),0,
-    unescape('Training%20Client'),${clientId},${clientId},${documentId},unescape('Diagnosis%20Document'),0,${id},0)">
+    unescape('Training%20Client'),${clientId},${clientId},${linkedDocumentId},unescape('Diagnosis%20Document'),0,${id},${documentId},
+    '/AppleseedSmartcareTrain/',unescape('${filters}'))">
     Training draft</a>`.replaceAll("\n", " ");
 }
 
@@ -158,8 +160,8 @@ function editor(document, clientId, scope = {}) {
   const rows = document.diagnoses.map(({ icd10, type, severity }, index) =>
     `<tr id="ctl00_DiagnosisDocumentTabPage_GridViewInsert_DXDataRow${index}">
       <td></td><td></td><td></td><td>${index + 1}</td><td>${icd10}</td><td></td>
-      <td></td><td></td><td></td><td>${type}</td><td>${severity}</td></tr>`);
-  return hiddenInput("ctl00_Hidden_ClientId", clientId) + metadata({
+      <td></td><td></td><td></td><td>${type}</td><td>${severity ?? ""}</td></tr>`);
+  return hiddenInput("ctl00_Hidden_ClientId", clientId) + metadata(document.metadata ?? {
     ObjectDocumentInformation: { DocumentId: document.documentId, CurrentVersionStatusName: document.status },
     ...scope,
   }) + `<script>var doc = "${String.raw`\u003cDocumentId\u003e`}${document.documentId}${String.raw`\u003c/DocumentId\u003e`}";</script>
@@ -214,13 +216,13 @@ function loadPanel(tab) {
   return panel;
 }
 
-function parseDiagnosisRow(tab, form) {
+function parseDiagnosisRow(tab, form, versionId = "-1") {
   const xml = new tab.DOMParser().parseFromString(form.get("xmlstring"), "application/xml");
   assert.equal(xml.documentElement.localName, "MainDataSet");
   const row = xml.querySelector("MainDataSet > DocumentDiagnosisCodes");
   assert.ok(row, "The grid request must contain a diagnosis XML row");
   const field = name => row.querySelector(name).textContent;
-  assert.equal(field("DocumentVersionId"), "-1");
+  assert.equal(field("DocumentVersionId"), versionId);
   assert.equal(field("PushToClientClinicalProblem"), "N");
 
   const type = { 140: "Primary", 142: "Additional", 141: "Provisional" }[field("DiagnosisType")];

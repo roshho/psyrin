@@ -424,9 +424,7 @@ var startSmartCareRun = (() => {
         hiddenFieldApplicationHistoryXML: context.historyXml!, CurrentBannerTabIndex: context.bannerTab, ...parameters,
       });
       requireOperation(clientId, operation);
-      const template = document.createElement("template");
-      template.innerHTML = html;
-      const content = template.content;
+      const content = parseSmartCareHtml(html);
       const metadata = smartCarePageResponse(content, true);
       const hiddenClients = content.querySelectorAll<HTMLInputElement>('input[id$="_Hidden_ClientId"]');
       const clinicRequired = account.operationEvidence[operation]!.clinicIdentity === "metadata";
@@ -525,9 +523,7 @@ var startSmartCareRun = (() => {
         verifiedPendingEmpty = true;
         return [];
       }
-      const template = document.createElement("template");
-      template.innerHTML = result.UnsavedChangeHTML;
-      const entries = [...template.content.querySelectorAll("a, [onclick]")];
+      const entries = [...parseSmartCareHtml(result.UnsavedChangeHTML).querySelectorAll("a, [onclick]")];
       if (!entries.length) throw new SmartCarePendingReadError("SmartCare returned unrecognized pending work that needs review.");
       const seen = new Set<string>();
       const pending = entries.map(element => {
@@ -580,7 +576,7 @@ var startSmartCareRun = (() => {
           !smartCareIdentityMatches(info?.DocumentId, documentId)) {
         throw new SmartCareResponseError("The editor response did not identify the requested client and document.");
       }
-      if ((metadata.ScreenWithUnsavedChanges !== undefined && metadata.ScreenWithUnsavedChanges !== "N") ||
+      if ((metadata.ScreenWithUnsavedChanges != null && metadata.ScreenWithUnsavedChanges !== "N") ||
           (metadata.UnsavedChangeId !== undefined && !smartCareIdentityMatches(metadata.UnsavedChangeId, "0"))) {
         throw new SmartCareResponseError("The editor loaded pending work instead of the saved draft.");
       }
@@ -658,9 +654,7 @@ var startSmartCareRun = (() => {
     }
 
     function pageReceipt(html: string) {
-      const template = document.createElement("template");
-      template.innerHTML = html;
-      return smartCarePageResponse(template.content);
+      return smartCarePageResponse(parseSmartCareHtml(html));
     }
 
     function requireStageReceipt(
@@ -908,6 +902,14 @@ var startSmartCareRun = (() => {
   };
 })();
 
+function parseSmartCareHtml(html: string): DocumentFragment {
+  const template = document.createElement("template");
+  // Template contents have no browsing context. Callers only extract data and never insert these nodes.
+  // https://html.spec.whatwg.org/multipage/scripting.html#the-template-element
+  template.innerHTML = html; // nosemgrep: browser-html-injection
+  return template.content;
+}
+
 function smartCarePageResponse(page: Document | DocumentFragment, optional = false) {
   const fields = page.querySelectorAll<HTMLInputElement>('input[id$="_HiddenFieldPageResponse"]');
   if (!fields.length && optional) return;
@@ -1026,9 +1028,7 @@ function smartCareDraftRevision(dataset: Element | undefined, documentId: string
 function smartCareSessionExpired(text: string) {
   if (!text.includes("SessionExpired")) return false;
   try {
-    const template = document.createElement("template");
-    template.innerHTML = text;
-    return smartCarePageResponse(template.content).ErrorInfo === "SessionExpired";
+    return smartCarePageResponse(parseSmartCareHtml(text)).ErrorInfo === "SessionExpired";
   } catch {
     return false;
   }
