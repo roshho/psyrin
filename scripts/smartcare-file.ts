@@ -65,6 +65,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     const result = await runWithTiming({ input }, {
       onTiming: options?.onTiming,
       confirmedDiscardedPendingId: options?.confirmedDiscardedPendingId,
+      reviewedAssignmentPending: options?.reviewedAssignmentPending,
       onCheckpointWarning(_clientId, changes) { checkpointChanges = changes; },
     });
     return checkpointChanges && !("operation" in result) ? { ...result, checkpointChanges } : result;
@@ -206,7 +207,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     async function verifyCompletedFiling(attempt: Attempt) {
       run.moveTo("verify");
       await verifyOwnedDraft(attempt);
-      if ((await getPending()).length) throw new SmartCareWorkflowError("SmartCare has unresolved pending work.");
+      if (!run.assignment && (await getPending()).length) throw new SmartCareWorkflowError("SmartCare has unresolved pending work.");
       // SmartCare can retain a clinician's edits under the same document version.
       const { document: verified, documents } = await verifyOwnedDraft(attempt, true);
       const active = documents.filter(row => row.status === "In Progress");
@@ -248,6 +249,57 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
 
     async function restore(attempt: Attempt, discardedPendingId?: string) {
       run.moveTo("recovery");
+      if (run.assignment) {
+        if (attempt.awaiting === "save") {
+          throw new SmartCareWorkflowError(unconfirmedWriteReason(attempt));
+        }
+        const documents = await listDocuments();
+        const owned = documents.find(row => row.documentId === attempt.documentId);
+        if (await hash(snapshot(documents.filter(row => row !== owned))) !== attempt.baseline) {
+          throw new SmartCareWorkflowError("The chart differs from the recorded starting state.");
+        }
+        if (attempt.documentId) {
+          if ((!owned && !attempt.restoring) || (owned && attempt.validationPassed !== false)) {
+            throw new SmartCareWorkflowError("The saved draft needs review before restoration.");
+          }
+          if (run.assignmentPendingReview(clientId, options?.reviewedAssignmentPending === true)?.length !== 0) {
+            throw new SmartCareWorkflowError("Refresh Unsaved Changes for this chart in SmartCare before restoring the rejected draft.");
+          }
+          if (owned) {
+            const verified = await verifyOwnedDraft(attempt);
+            if (await hash(snapshot(verified.documents.filter(row => row.documentId !== owned.documentId))) !== attempt.baseline) {
+              throw new SmartCareWorkflowError("The chart changed before the rejected draft could be restored.");
+            }
+            writeAttempt({ ...attempt, restoring: true });
+            await run.deleteFilingDraft(clientId, verified.document);
+            if (await hash(snapshot(await listDocuments())) !== attempt.baseline) {
+              throw new SmartCareWorkflowError("SmartCare did not confirm restoration of the starting Documents list.");
+            }
+          }
+          clearAttempt();
+          return;
+        }
+        if (attempt.awaiting === "autosave") {
+          const pending = run.assignmentPendingReview(clientId, options?.reviewedAssignmentPending === true);
+          if (!pending) throw new SmartCareWorkflowError("Open and review Unsaved Changes in SmartCare, then retry in the same chart.");
+          if (pending.length) {
+            const item = pending.find(entry => entry.token === attempt.autosaveToken && entry.documentId === "0");
+            if (!item || pending.length !== 1) throw new SmartCareWorkflowError(unconfirmedWriteReason(attempt));
+            await verifyPending(item, attempt.autosaveToken, attempt.inputHash);
+            writeAttempt({ ...attempt, awaiting: undefined, pendingId: item.id });
+            throw new PendingReview(item.id, "Review and discard this verified pending item in SmartCare, then confirm its discard.");
+          }
+        }
+        if (attempt.pendingId && discardedPendingId !== attempt.pendingId) {
+          throw new PendingReview(attempt.pendingId, "Review this filing's pending item in SmartCare and confirm its discard before retrying.");
+        }
+        if (attempt.pendingId && run.assignmentPendingReview(clientId, options?.reviewedAssignmentPending === true)?.length !== 0) {
+          throw new PendingReview(attempt.pendingId, "Refresh Unsaved Changes in SmartCare and verify this chart's pending work is gone.");
+        }
+        run.confirmAssignmentPendingReview(clientId, options?.reviewedAssignmentPending === true);
+        clearAttempt();
+        return;
+      }
       run.requireOperation(clientId, "pending_list");
       const rejected = attempt.saveRejected || attempt.validationPassed === false;
       if (rejected) run.requireOperation(clientId, "unsigned_save");
@@ -307,6 +359,10 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
           await hash(snapshot(await listDocuments())) !== attempt.baseline) {
         throw new SmartCareWorkflowError("SmartCare did not confirm restoration of the starting state.");
       }
+      clearAttempt();
+    }
+
+    function clearAttempt() {
       assertContext();
       if (localStorage.getItem(key) !== recorded) {
         throw new CheckpointWriteError("The filing checkpoint changed during recovery.");
@@ -321,6 +377,15 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       showWarning(clientId, verifiedRows ? describeDiagnosisChanges(checkpointRows(verifiedRows), diagnosisRows) : [
         "The diagnoses differ from the recorded input. Verified prior rows are unavailable.",
       ]);
+    }
+
+    async function verifyAssignmentMatch(documentId: string) {
+      const before = await readOnChart(documentId);
+      if (before.status !== "read" || !before.revision || await hashRows(checkpointRows(before.diagnoses)) !== inputHash ||
+          !await run.validateAssignmentDraft(clientId, before.document)) return false;
+      const after = await readOnChart(documentId);
+      return after.status === "read" && before.revision === after.revision &&
+        snapshot(before.documents) === snapshot(after.documents) && await hashRows(checkpointRows(after.diagnoses)) === inputHash;
     }
 
     run.filingScope(clientId);
@@ -381,7 +446,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
           let verifiedRows: SmartCareStoredDiagnosis[] | undefined;
           try {
             verifiedRows = (await verifyOwnedDraft(prior)).diagnoses;
-            if ((await getPending()).length) reason = "SmartCare has unresolved pending work.";
+            if (!run.assignment && (await getPending()).length) reason = "SmartCare has unresolved pending work.";
           } catch (error) {
             if (error instanceof SmartCareContextError) throw error;
             reason = workflowReason(error, "The saved filing or Unsaved Changes could not be confirmed.");
@@ -393,6 +458,14 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
           await verifyCompletedFiling(prior);
           if (!prior.finished) finishAttempt(prior);
           return { status: "already_filed", clientId, documentId: prior.documentId };
+        }
+        if (run.assignment && prior.awaiting === "save" && !inputChanged) {
+          const documents = await listDocuments();
+          const active = documents.filter(row => row.status === "In Progress");
+          if (active.length === 1 && await hash(snapshot(documents.filter(row => row !== active[0]))) === prior.baseline &&
+              await verifyAssignmentMatch(active[0].documentId)) {
+            return { status: "already_filed", clientId, documentId: active[0].documentId };
+          }
         }
         await restore(prior, options?.confirmedDiscardedPendingId);
       } catch (error) {
@@ -408,10 +481,13 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     const existing = await listDocuments();
     const draft = await smartCareInspectDrafts(input, existing, run);
     if (draft.status !== "no_draft" && draft.status !== "matching_draft") return draft;
-    const pendingBeforeFiling = await getPending();
+    const pendingBeforeFiling = run.assignment ? [] : await getPending();
     const pendingEvidence = options?.queueFiling && pendingBeforeFiling.length
       ? { pendingItemIds: pendingBeforeFiling.map(item => item.id) } : {};
     if (draft.status === "matching_draft") {
+      if (run.assignment && await verifyAssignmentMatch(draft.documentId)) {
+        return { status: "already_filed", clientId, documentId: draft.documentId };
+      }
       const reason = "Unsigned validation evidence for the matching draft's stored version is unavailable.";
       return {
         status: "filing_blocked", clientId, matchingDocumentId: draft.documentId, ...pendingEvidence,
@@ -421,6 +497,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     if (pendingBeforeFiling.length) {
       return { status: "filing_blocked", clientId, ...pendingEvidence, reason: "SmartCare already has pending work that needs review." };
     }
+    if (run.assignment) run.confirmAssignmentPendingReview(clientId, options?.reviewedAssignmentPending === true);
 
     const baseline = await hash(snapshot(existing));
     assertContext();
@@ -433,7 +510,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       }, pendingId => {
         attempt = writeAttempt({ ...attempt, pendingId, awaiting: undefined });
       });
-      const pending = await getPending();
+      const pending = run.assignment ? [run.assignmentPendingItem(clientId, attempt.pendingId!)] : await getPending();
       if (pending.length !== 1 || !matchesPendingIdentity(pending[0], attempt) ||
           (pending[0].token && pending[0].token !== autosaveToken)) {
         throw new SmartCareWorkflowError("The staged draft could not be confirmed in the pending list.");

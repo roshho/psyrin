@@ -21,7 +21,7 @@ export type SmartCareCatalogResult = {
 export type SmartCareOperation =
   | "catalog_lookup" | "documents_list" | "documents_page" | "document_editor" | "pending_editor"
   | "pending_list" | "draft_new" | "grid_delete" | "grid_insert" | "autosave" | "unsigned_save"
-  | "draft_delete";
+  | "unsigned_validation" | "draft_delete";
 
 type SmartCareRequestDiagnostic = {
   reason: string;
@@ -53,6 +53,8 @@ export type SmartCareTiming = {
 
 export type SmartCareFilingOptions = {
   confirmedDiscardedPendingId?: string;
+  // The sandbox runner does not request the account-wide Unsaved Changes list.
+  reviewedAssignmentPending?: boolean;
   onTiming?: (timing: SmartCareTiming) => void;
 };
 

@@ -6,7 +6,7 @@
 
 SmartCare's browser app uses private HTTP requests for catalog search, staging, autosave, validation, and readback. The runner uses those requests in the original signed-in tab. The tab supplies the browser-managed session and active chart context. The assignment describes a workflow where the integration and clinician share that session. [Assignment brief](instructions.md)
 
-The live assignment demo runs the earlier filing runner in the training sandbox. The current integration build ships with an empty deployment policy. That build requires reviewed scope and operation evidence for a shared session. [Request inventory](smartcare-request-inventory.md)
+The live assignment demo runs the earlier filing runner in the training sandbox. The standalone browser build includes the Appleseed assignment scope. Other deployments require reviewed scope and operation evidence for a shared session. [Request inventory](smartcare-request-inventory.md)
 
 ## Live SmartCare sandbox demo
 
@@ -23,6 +23,8 @@ The live checked refile reached autosave on draft `346641` and stopped at **Reco
 ## Filing queue in the correction simulator
 
 Use the simulated chapter of the queue recording to show filing, same-ID **Retry**, and a checked correction on document `91001`. The simulator then changes the saved rows at the same version. A second amendment reports **Conflict with filed JSON** and the clinician’s rows remain visible in **Review simulated Documents**. Open **Filing history** to compare the original, verified correction, and blocked amendment. End with **Clear** and **Show archived requests**. [Play the queue recording](images/smartcare/filing-queue-demo.mp4) · [Run the correction simulator](../README.md#run-the-local-simulation)
+
+The standalone bookmark workflow also has a [live training recording](images/smartcare/live-smartcare.mp4).
 
 ## Filing panel and TypeScript API
 

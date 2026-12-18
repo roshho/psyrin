@@ -1,8 +1,21 @@
 # SmartCare diagnosis filing findings
 
-These findings record the earlier training experiments and simulations. The current build follows the [request inventory](smartcare-request-inventory.md). Automated pending discard, standalone draft validation, and in-place correction remain disabled until their server-side scope and effects are established.
+## Live bookmark run
 
-## Assignment runs
+**Verified in the Appleseed training portal.** The locally generated bookmark opened the panel in the authenticated assignment session. Each runner request stayed on the training origin and application base. Chart requests and responses used the selected assignment chart. The runner did not request the account-wide Unsaved Changes list. Its write path used the pending ID returned to its own autosave, read the exact staged rows, saved unsigned, and independently checked the stored document. [Request inventory](smartcare-request-inventory.md)
+
+| Client | Result with the current build |
+| --- | --- |
+| A `14824` | SmartCare saved document `346639`. Independent editor and list reads verified one In Progress Diagnosis Document with all three ordered rows. An identical rerun returned `already_filed` for `346639` with zero writes. |
+| B `14838` | Read-only validation and fresh readback verified existing document `346620`. The chart still showed `F43.23`. |
+| C `14873` | Opened the native Flag Alert before running the panel. Read-only validation and fresh readback verified existing document `346621`. The signed document `611` remained Signed at version 1. |
+| D `14840` | The exact catalog lookup rejected `F99.99` before a draft or autosave request. |
+
+The live A run stopped after an autosave rejection and held its checkpoint. Before retrying, the native Unsaved Changes menu showed no pending work for A, and a fresh independent Documents read confirmed the starting state. The corrected runner then filed A’s three requested rows. A second readback stop after save was recovered from the recorded receipt. Scratch chart `14815` already had unsigned documents and pending work. The current build preserved them. The local assignment-contract test exercises interruption after a recorded autosave, operator-confirmed discard, and filing only the corrected rows. Earlier scratch experiments are recorded below. No new clients were created.
+
+The verified boundary is the runner’s traffic in the training environment. The tests reject a different origin, application, organization, operator, or chart before dispatch. SmartCare’s internal isolation and the outcome of a concurrent session change at the instant of a save remain unverified. Use a dedicated browser profile and pause activity on that chart while filing.
+
+## Earlier assignment runs
 
 All four runs used the training portal. The filing script requested unsigned validation, then independently checked the saved document ID, In Progress status, and exact ordered diagnosis rows. No clients were created. The temporary setup inquiry was removed.
 

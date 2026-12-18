@@ -1,6 +1,10 @@
 # SmartCare request inventory
 
-This inventory describes the reviewed integration build. The [assignment sandbox demo](../README.md#run-the-live-sandbox-demo) uses the earlier filing runner on the training tenant. See [ADR 0003](adr/0003-require-reviewed-evidence-for-smartcare-operations.md) for the deployment policy and operation approval decision. Deployment approval lives in [`scripts/smartcare-readback.ts`](../scripts/smartcare-readback.ts) and requires integration-owner review. The shipped policy is empty. An enrolled operator can use exact catalog lookup and scoped Documents readback after each operation is approved. Standalone preflight can use both capabilities. The current integration’s new filing operations and draft restoration use simulator-only approvals.
+The built-in assignment profile permits the exact `https://dtappleseedsc.smartcarenet.com/AppleseedSmartcareTrain` application, organization banner `AppleseedSmartcareTrain`, operator ID `761`, and the assigned chart IDs `14815`, `14824`, `14838`, `14873`, and `14840`. Its requests stay on the same origin and application base, use browser-managed credentials, and block redirects. Live responses use the observed training contract described in [ADR 0004](adr/0004-enable-the-appleseed-assignment-sandbox.md).
+
+The operation tables below also describe the generic enrollment contract. That policy remains empty for other deployments and requires integration-owner review. The sandbox reads the targeted pending editor for an autosave it receives and uses the existing SmartCare menu for operator review. It never calls the account-wide Unsaved Changes list or pending-delete endpoint. See [ADR 0003](adr/0003-require-reviewed-evidence-for-smartcare-operations.md) for the general policy.
+
+The separate [queue demo launcher](../README.md#run-the-live-sandbox-demo) uses a pinned assignment runner and a dedicated Chrome profile.
 
 ## Scope evidence required for enrollment
 

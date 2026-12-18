@@ -55,6 +55,8 @@ The [live demo launcher](../README.md#run-the-live-sandbox-demo) opens the diagn
 
 The queue recording opens with the live Chrome result from training client `14815`. The queue reported **Already filed** for existing draft `346641`. Independent before-and-after reads matched the **In Progress** state, version `1`, both diagnosis rows, the Diagnosis Documents list, and the Unsaved Changes list. The live check used only read requests. The earlier live recording shows how `346641` was filed and reread. [Watch the filing queue walkthrough](images/smartcare/filing-queue-demo.mp4) · [Watch the earlier live filing](images/smartcare/live-filing-demo.mp4)
 
+The standalone [bookmark launcher](../README.md#file-in-the-live-training-sandbox) also supports filing and verifying unsigned drafts from an active assignment chart.
+
 ### Review a correction or conflict in the filing queue
 
 1. On a verified queue entry, choose **Refile corrected JSON**. Review the new ordered rows and the target document ID. Confirm chart review and click **Confirm refile**. A successful refile updates the same **In Progress** document and adds the amendment to **Filing history**.

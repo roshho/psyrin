@@ -1,5 +1,7 @@
 # Require reviewed evidence for SmartCare operations
 
+[ADR 0004](0004-enable-the-appleseed-assignment-sandbox.md) records the assignment-specific profile. The general deployment policy below continues to apply elsewhere.
+
 ## Context
 
 SmartCare IDs can overlap across deployments. The signed-in page exposes the active chart and session details, while some private HTTP operations resolve their target from shared session state. The operator's broader SmartCare permissions can exceed the scope approved for filing. The same update route can reject validation before saving or after creating an In Progress draft. [ADR 0002](0002-prove-restoration-before-post-save-validation.md) requires direct restoration for any filing that relies on post-save validation.

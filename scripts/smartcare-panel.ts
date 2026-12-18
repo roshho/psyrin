@@ -140,7 +140,7 @@ type SmartCarePanelQueue = {
             <p id="queue-message" role="status"></p>
           </div>
           <label class="check"><input id="chart-reviewed" type="checkbox" required>
-            <span>I checked this chart and reviewed any Flag Alert.</span>
+            <span id="chart-review-label">I checked this chart and reviewed any Flag Alert.</span>
           </label>
           <div id="recovery" hidden>
             <p id="recovery-instructions"></p>
@@ -177,6 +177,7 @@ type SmartCarePanelQueue = {
     const form = panel.querySelector("form")!;
     const file = panel.querySelector<HTMLInputElement>('input[type="file"]')!;
     const reviewed = panel.querySelector<HTMLInputElement>("#chart-reviewed")!;
+    const reviewLabel = panel.querySelector<HTMLElement>("#chart-review-label")!;
     const discardConfirmed = panel.querySelector<HTMLInputElement>("#discard-confirmed")!;
     const discardInstructions = panel.querySelector<HTMLElement>("#recovery-instructions")!;
     const recovery = panel.querySelector<HTMLElement>("#recovery")!;
@@ -349,6 +350,7 @@ type SmartCarePanelQueue = {
       let scope: SmartCareFilingScope | string | undefined;
       let next = "";
       let scopeMessage = "Open a signed-in SmartCare training chart.";
+      let assignment = false;
       if (trainingLauncher) {
         scope = currentQueueChart?.key;
         next = scope ?? "";
@@ -358,10 +360,14 @@ type SmartCarePanelQueue = {
           const verified = run.filingScope(id);
           next = run.chartConfirmation(id);
           scope = verified;
+          assignment = run.assignment;
         } catch (error) {
           if (error instanceof SmartCareContextError) scopeMessage = error.message;
         }
       }
+      reviewLabel.textContent = assignment
+        ? "I checked this chart, any Flag Alert, and Unsaved Changes in SmartCare."
+        : "I checked this chart and reviewed any Flag Alert.";
       if (next !== chartKey) {
         invalidateConfirmation();
         chartKey = next;
@@ -587,6 +593,7 @@ type SmartCarePanelQueue = {
         progress.showModal();
         const result = await globalThis.smartCareFile(input, {
           confirmedChart,
+          reviewedAssignmentPending: true,
           confirmedDiscardedPendingId,
           queueFiling: Boolean(queue),
           queueTarget,
