@@ -20,6 +20,8 @@ To present the live readback, run `npm run demo` with the dedicated launcher pro
 
 The live checked refile reached autosave on draft `346641` and stopped at **Recovery required**. SmartCare opened pending item `261` when the runner requested the saved editor to check its revision before committing the amendment. An explicit pending read confirmed that item `261` belongs to this filing and contains the proposed **Medium** severity. The runner stopped before issuing the save. [Play the live refile attempt](images/smartcare/live-refile-recovery.mp4)
 
+The updated live launcher successfully refiles without creating an autosave item. The recording shows the ordered rows changing on `346641` and a second checked refile restoring the original rows. SmartCare verified the same **In Progress** draft after each save. The Unsaved Changes prompt refers to earlier scratch work, which remained in place. [Play the successful live refile](images/smartcare/live-checked-refile.mp4)
+
 ## Filing queue in the correction simulator
 
 Use the simulated chapter of the queue recording to show filing, same-ID **Retry**, and a checked correction on document `91001`. The simulator then changes the saved rows at the same version. A second amendment reports **Conflict with filed JSON** and the clinician’s rows remain visible in **Review simulated Documents**. Open **Filing history** to compare the original, verified correction, and blocked amendment. End with **Clear** and **Show archived requests**. [Play the queue recording](images/smartcare/filing-queue-demo.mp4) · [Run the correction simulator](../README.md#run-the-local-simulation)

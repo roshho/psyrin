@@ -134,14 +134,35 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false, 
         UnsavedChangeId: Number(pendingId), DocumentId: Number(pending.documentId), FilingAttempt: token, Error: "", DSXmlMergeError: "" });
     }
     if (path === "Documents.aspx" && action === "update") {
-      assert.ok(pending);
-      assert.match(parameters, new RegExp(`^UnsavedChangeId=${pendingId}\\^documentId=${pending.documentId}\\^`));
       assert.match(parameters, /\^checkForWarnings=1\^ActionSignOrComplete=true$/);
-      const token = pending.token;
-      const ordered = pending.rows.sort((a, b) => a.order - b.order);
+      const direct = pinned && parameters.startsWith("UnsavedChangeId=0^");
+      let id, token, ordered;
+      if (direct) {
+        assert.equal(pending, undefined);
+        id = parameters.match(/\^documentId=([1-9]\d*)\^/)?.[1];
+        assert.equal(id, editorTarget);
+        const data = JSON.parse(form.get("xmlString")).DataSetDocumentMaster;
+        assert.equal(data.Documents.DocumentId, id);
+        assert.equal(data.Documents.ClientId, clientId);
+        assert.equal(data.DocumentVersions.DocumentVersionId, id);
+        const codes = [data.DocumentDiagnosisCodes].flat();
+        for (const row of codes) {
+          assert.equal(row.DocumentVersionId, id);
+          assert.match(row.DocumentDiagnosisCodeId, /^-?[1-9]\d*$/);
+        }
+        ordered = codes.filter(row => row.RecordDeleted !== "Y").map(row => ({
+          icd10: row.ICD10Code, order: Number(row.DiagnosisOrder), type: row.DiagnosisTypeText,
+          severity: typeof row.SeverityText === "string" ? row.SeverityText : "",
+        })).sort((a, b) => a.order - b.order);
+      } else {
+        assert.ok(pending);
+        assert.match(parameters, new RegExp(`^UnsavedChangeId=${pendingId}\\^documentId=${pending.documentId}\\^`));
+        token = pending.token;
+        ordered = pending.rows.sort((a, b) => a.order - b.order);
+        id = pending.documentId === "0" ? String(Number(documentId) + saved.length) : pending.documentId;
+      }
       const valid = ordered.every((row, index) => row.order === index + 1 && row.type && row.severity !== undefined);
       const rows = ordered.map(({ icd10, type, severity }) => ({ icd10, type, severity }));
-      const id = pending.documentId === "0" ? String(Number(documentId) + saved.length) : pending.documentId;
       let document = saved.find(row => row.documentId === id);
       if (document) {
         assert.ok(pinned);
@@ -160,7 +181,7 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false, 
       };
       return metadata({
         ...receiptIdentity(legacyApproval, clientId, "51", "7", "update"),
-        UnsavedChangeId: pendingId, FilingAttempt: token, DocumentId: id, DocumentVersion: "1",
+        UnsavedChangeId: direct ? "0" : pendingId, FilingAttempt: token, DocumentId: id, DocumentVersion: "1",
         RequestProcessed: true, PageDataSetXml: revisionXml(document),
         ObjectDocumentInformation: { DocumentId: Number(id), CurrentVersionStatusName: "In Progress" },
         ...event.validation,
@@ -211,9 +232,12 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false, 
   function revisionXml(document, rows = []) {
     if (!pinned) return draftRevisionXml(document);
     const codes = rows.map(row => `<DocumentDiagnosisCodes><DocumentDiagnosisCodeId>${row.id}</DocumentDiagnosisCodeId>
-      <DocumentVersionId>${document.documentId}</DocumentVersionId></DocumentDiagnosisCodes>`).join("");
-    return draftRevisionXml(document).replace("<Documents>", "<Documents><AuthorId>51</AuthorId>")
-      .replace("</DataSetDocumentMaster>", `${codes}</DataSetDocumentMaster>`);
+      <DocumentVersionId>${document.documentId}</DocumentVersionId><ICD10Code>${row.icd10}</ICD10Code>
+      <ICD10CodeId>${catalog[row.icd10].id}</ICD10CodeId><SNOMEDCODE>${catalog[row.icd10].snomed}</SNOMEDCODE>
+      <DiagnosisTypeText>${row.type}</DiagnosisTypeText><DiagnosisOrder>${row.order}</DiagnosisOrder>
+      <SeverityText>${row.severity ?? ""}</SeverityText></DocumentDiagnosisCodes>`).join("");
+    return draftRevisionXml(document).replace("<Documents>", `<Documents><AuthorId>51</AuthorId><ClientId>${clientId}</ClientId>`)
+      .replace("</DataSetDocumentMaster>", `<DocumentDiagnosis><DocumentVersionId>${document.documentId}</DocumentVersionId></DocumentDiagnosis>${codes}</DataSetDocumentMaster>`);
   }
 
   function diagnosisEditor(item, rows, fields = {}) {
