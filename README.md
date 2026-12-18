@@ -2,18 +2,28 @@
 
 File an unsigned Diagnosis Document in the SmartCare training portal from a JSON file. See the [assignment brief](docs/instructions.md) and the [findings from the training runs](docs/smartcare-exploration.md).
 
-The current build ships with an empty deployment policy and sends no SmartCare requests. An integration-owner-approved deployment can enroll exact catalog lookup and chart-scoped Documents readback. Filing and recovery await operation-specific verification. See the [request inventory](docs/smartcare-request-inventory.md).
+## Build and test locally
 
-## Run the filing script
+Install Node.js 24, then run these commands from the repository root. `npm ci` installs the versions pinned in [package-lock.json](package-lock.json).
 
-Use Node.js 24 and a Chromium browser with Web Locks support. The script runs in the original signed-in SmartCare tab to reuse its authenticated session and chart context. It files over HTTP, using the requests SmartCare uses for staging, validation, saving, and readback.
+```sh
+npm ci
+npm test
+```
 
-1. Run `npm ci` and `npm run build` from the repository root.
-2. Sign in to the training portal using the sandbox credentials from the handout. Open the intended client chart and review any Flag Alert.
-3. Paste the contents of `dist/smartcare.js` into that tab's developer console. The build combines the TypeScript sources in [scripts](scripts/) into one browser script.
-4. Choose the JSON file in the panel, confirm the chart review, and select **File unsigned draft**. The overlay blocks interaction with the current page until the result is ready. After a verified result, the clinician can open, review, and sign the draft in SmartCare.
+`npm test` builds the browser bundle at `dist/smartcare.js` and runs the filing and recovery tests against simulated SmartCare responses. The tests run entirely in Node.js. To rebuild just the browser files after installing dependencies, run `npm run build`.
 
-Save this example as a JSON file for client A.
+## Open the panel in SmartCare
+
+The default build ships with an empty deployment policy and sends zero requests to SmartCare. In a signed-in chart the panel shows **SmartCare deployment scope is unverified** and disables the file picker and submit button. Integration-owner approval can enable exact catalog lookup and chart-scoped Documents readback. Live filing and recovery require further operation-specific verification. See the [request inventory](docs/smartcare-request-inventory.md).
+
+1. Build the browser files using the commands above.
+2. In a Chromium browser with Web Locks support, sign in to the [SmartCare training portal](https://dtappleseedsc.smartcarenet.com/AppleseedSmartcareTrain) using the sandbox credentials from the handout. Open the intended client chart and review any Flag Alert.
+3. Paste the contents of `dist/smartcare.js` into the developer console in that same tab. The panel opens automatically and reads the chart context from the signed-in session.
+
+## Diagnosis JSON
+
+The simulated workflow uses the same input format as the browser panel and TypeScript API. This is the example for training client A.
 
 ```json
 {
@@ -46,6 +56,8 @@ An optional second argument accepts `onTiming` for progress and request timings.
 
 ## Verify the result
 
+These statuses describe the filing behavior exercised by the local simulations and the earlier training runs.
+
 - `filed` reports a validated In Progress draft after independent readback. Submitting corrected JSON for a verified filing can update that same document ID. The script checks the saved rows and revision before staging a correction. If SmartCare saves the corrected rows and rejects validation, the script restores the verified original rows and reports `filing_failed`.
 - `already_filed` confirms an identical rerun or a unique existing draft that passes read-only validation and fresh readback. Accepting an existing draft preserves its author and modification time. In training, client A filed document `346618` and the identical rerun returned the same ID. [Assignment results](docs/smartcare-exploration.md#assignment-runs)
 - `filing_blocked`, `draft_conflict`, or `recovery_required` can indicate competing drafts, changed rows or revisions, pending edits, or an uncertain write. Use the same browser profile and chart to retain the checkpoint. A lost autosave can be recovered when SmartCare returns the filing reference and the original ordered rows. After a lost final-save response, an exact draft can still satisfy the request through read-only validation. A differing draft stays available for operator review. [Manual recovery steps](docs/smartcare-manual-workflow.md#6-recover-from-a-lost-session-stalled-save-or-interrupted-edit)
@@ -54,4 +66,4 @@ The bundle exposes `smartCareOpenPanel()` to reopen the panel, `smartCarePreflig
 
 ## Local checks
 
-Run `npm run typecheck` and `npm test` to check the TypeScript and run the simulated HTTP tests. In a Git checkout, `make verify` runs those checks and `make submission` adds the build and security scans. The [findings](docs/smartcare-exploration.md) mark which outcomes were observed in the training portal or in simulation.
+Run `npm run typecheck` for a standalone TypeScript check. In a Git checkout with Make and Python 3, `make verify` runs the type check and tests. `make submission` also builds the project and runs security scans. The [findings](docs/smartcare-exploration.md) mark which outcomes were observed in the training portal or in simulation.
