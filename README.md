@@ -56,11 +56,13 @@ An optional second argument accepts `onTiming` for progress and request timings.
 
 ## Verify the result
 
-These statuses describe the filing behavior exercised by the local simulations and the earlier training runs.
+These statuses describe the guarded filing workflow exercised by the local simulations. The [training findings](docs/smartcare-exploration.md) document earlier training runs separately.
 
-- `filed` reports a validated In Progress draft after independent readback. Submitting corrected JSON for a verified filing can update that same document ID. The script checks the saved rows and revision before staging a correction. If SmartCare saves the corrected rows and rejects validation, the script restores the verified original rows and reports `filing_failed`.
-- `already_filed` confirms an identical rerun or a unique existing draft that passes read-only validation and fresh readback. Accepting an existing draft preserves its author and modification time. In training, client A filed document `346618` and the identical rerun returned the same ID. [Assignment results](docs/smartcare-exploration.md#assignment-runs)
-- `filing_blocked`, `draft_conflict`, or `recovery_required` can indicate competing drafts, changed rows or revisions, pending edits, or an uncertain write. Use the same browser profile and chart to retain the checkpoint. A lost autosave can be recovered when SmartCare returns the filing reference and the original ordered rows. After a lost final-save response, an exact draft can still satisfy the request through read-only validation. A differing draft stays available for operator review. [Manual recovery steps](docs/smartcare-manual-workflow.md#6-recover-from-a-lost-session-stalled-save-or-interrupted-edit)
+- `filed` reports the ID of a validated In Progress draft after independent readback. `already_filed` confirms the same draft on an identical rerun with its recorded filing checkpoint. In training, client A filed document `346618` and the identical rerun returned the same ID. [Assignment results](docs/smartcare-exploration.md#assignment-runs)
+- `filing_blocked` or `draft_conflict` can mean there is existing pending work, a conflicting draft, or an exact draft whose validation evidence is unavailable in this profile. Review the current Documents and Unsaved Changes lists.
+- `recovery_required` means the outcome needs review. Reopen the original deployment, clinic, and chart with the same operator and browser profile. Preserve the filing checkpoint. If Psyrin identifies a pending item for review, compare the chart and ordered rows with the original input before discarding it in SmartCare. For an unconfirmed save, review Documents and Unsaved Changes in SmartCare. [Manual recovery steps](docs/smartcare-manual-workflow.md#6-recover-from-a-lost-session-stalled-save-or-interrupted-edit)
+
+In-place corrections, standalone validation of an existing draft, and automated pending-item deletion require their own server-side scope and effect guarantees. Use the clinician's SmartCare workflow for those actions until the operations are approved.
 
 The bundle exposes `smartCareOpenPanel()` to reopen the panel, `smartCarePreflight()` for read-only checks, and `smartCareFile(file)` for a `File` or JSON `Blob`. Use `smartCareReadback({ clientId: "14824", allDates: true })` to verify the all-date list. Add a `documentId` and the input's `diagnoses` to compare the stored rows.
 

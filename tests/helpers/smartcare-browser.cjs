@@ -13,7 +13,7 @@ const approvalsByTab = new WeakMap();
 const legacyOperations = [
   "catalog_lookup", "documents_list", "documents_page", "document_editor", "pending_editor",
   "pending_list", "draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save",
-  "unsigned_validation", "pending_delete", "draft_delete",
+  "draft_delete",
 ];
 const chartReadOperations = ["documents_list", "documents_page", "document_editor", "pending_list", "pending_editor"];
 
@@ -22,11 +22,30 @@ function simulatedAccount(clientIds, operations) {
     role: "Synthetic restricted operator",
     sessionEvidence: "Simulated server binds this account and role to the test clinic and charts.",
     clientIds,
-    operationEvidence: Object.fromEntries(operations.map(operation => [operation, chartReadOperations.includes(operation)
-      ? { serverScope: "Simulated server constrains this operation to the enrolled chart.", clinicIdentity: "server_scope",
-        ...(operation === "pending_list" ? { clientId: clientIds[0] } : {}) }
-      : "Simulated server contract"])),
+    operationEvidence: Object.fromEntries(operations.map(operation => [operation, simulatedEvidence(operation, clientIds[0])])),
   };
+}
+
+function simulatedEvidence(operation, clientId) {
+  if (chartReadOperations.includes(operation)) return {
+    serverScope: "Simulated server constrains this operation to the enrolled chart.", clinicIdentity: "server_scope",
+    ...(operation === "document_editor" ? {
+      revisionDataset: "optional", filingOwnership: "Synthetic editor confirms the originally persisted filing and operator.",
+    } : {}),
+    ...(operation === "pending_list" ? { clientId, filingReference: "Synthetic server preserves the original pending reference." } : {}),
+  };
+  if (operation === "draft_delete") return {
+    targetAtUse: "Synthetic server checks clinic, chart, operator, saved revision, starting Documents and pending state at deletion.",
+  };
+  if (["draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save"].includes(operation)) return {
+    targetAtUse: "Synthetic server enforces the original clinic, operator, chart and expected draft state when applying the write.",
+    receiptBinding: "Synthetic server binds the receipt to the original scope, operation and write target.",
+    ...(operation === "unsigned_save" ? {
+      unsignedValidation: "Synthetic update on the checked pending item validates and can persist only an In Progress draft.",
+      rejectionCleanup: "Synthetic processed validation rejection consumes the pending edit whether or not a draft was saved.",
+    } : {}),
+  };
+  return "Simulated server contract";
 }
 
 const catalogApproval = {
@@ -55,8 +74,8 @@ function sourceFor(filename, approval, simulateWrites = approval === legacyAppro
   assert.ok(source.includes(enrollment), "The build must ship with an empty deployment policy.");
   const configured = source.replace(enrollment, `const approvedDeployments = ${JSON.stringify([approval])};`);
   if (!simulateWrites) return configured;
-  const support = 'const supportedOperations = ["catalog_lookup", ...chartReadOperations];';
-  assert.ok(configured.includes(support), "Only catalog and chart-scoped reads are supported in the shipped artifacts.");
+  const support = 'const supportedOperations = ["catalog_lookup", ...chartReadOperations, "draft_delete"];';
+  assert.ok(configured.includes(support), "New filing writes and pending deletion must remain disabled in the shipped artifacts.");
   return configured.replace(support, `const supportedOperations = ${JSON.stringify(legacyOperations)};`);
 }
 
@@ -102,6 +121,41 @@ function pendingEntry({ id, clientId, documentId, linkedDocumentId = "0", screen
     Training draft</a>`.replaceAll("\n", " ");
 }
 
+function filingScope(approval, clientId, operator) {
+  return [approval.origin, approval.applicationBase, approval.clinic, clientId, operator];
+}
+
+function filingCheckpointKey(approval, clientId, operator) {
+  return `psyrin:filing:v2:${JSON.stringify(filingScope(approval, clientId, operator))}`;
+}
+
+function simulatedStorage(records, methods = {}) {
+  return new Proxy({
+    getItem: key => records.get(key) ?? null,
+    setItem: (key, value) => records.set(key, value),
+    removeItem: key => records.delete(key),
+    ...methods,
+  }, {
+    ownKeys: () => [...records.keys()],
+    getOwnPropertyDescriptor: (_target, key) => records.has(key) ? { enumerable: true, configurable: true } : undefined,
+  });
+}
+
+function receiptIdentity(approval, clientId, operator, history, action) {
+  return { ClientId: clientId, ClinicId: approval.clinic, OperatorId: operator, HistoryId: history, ScreenId: 978, Action: action };
+}
+
+function stageReceipt(approval, clientId, operator, history, action, fields) {
+  return metadata({ ...receiptIdentity(approval, clientId, operator, history, action),
+    DocumentId: 0, RequestProcessed: true, ErrorInfo: "", ErrorHTML: "", ...fields });
+}
+
+function draftRevisionXml({ documentId, version, modified = "2026-04-01T18:15:00" }) {
+  return `<DataSetDocumentMaster><Documents><DocumentId>${documentId}</DocumentId><ModifiedDate>${modified}</ModifiedDate></Documents>
+    <DocumentVersions><DocumentId>${documentId}</DocumentId><DocumentVersionId>${documentId}</DocumentVersionId>
+    <RevisionNumber>${version}</RevisionNumber><ModifiedDate>${modified}</ModifiedDate></DocumentVersions></DataSetDocumentMaster>`;
+}
+
 function editor(document, clientId, scope = {}) {
   const rows = document.diagnoses.map(({ icd10, type, severity }, index) =>
     `<tr id="ctl00_DiagnosisDocumentTabPage_GridViewInsert_DXDataRow${index}">
@@ -112,6 +166,12 @@ function editor(document, clientId, scope = {}) {
     ...scope,
   }) + `<script>var doc = "${String.raw`\u003cDocumentId\u003e`}${document.documentId}${String.raw`\u003c/DocumentId\u003e`}";</script>
     <table id="ctl00_DiagnosisDocumentTabPage_GridViewInsert">${rows.join("")}</table>`;
+}
+
+function pendingEditor(id, diagnoses, approval, clientId) {
+  return editor({ documentId: "0", status: "New", diagnoses }, clientId, {
+    ClinicId: approval.clinic, ClientId: clientId, UnsavedChangeId: id, ScreenWithUnsavedChanges: "Y",
+  });
 }
 
 function openTab(t, globals, { timestamp = "training-tab", approval, simulateWrites = approval === legacyApproval,
@@ -180,4 +240,5 @@ function parseDiagnosisRow(tab, form, versionId = "-1") {
 module.exports = {
   openTab, loadPanel, loadModule, catalogApproval, legacyApproval,
   hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
+  filingScope, filingCheckpointKey, receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor, simulatedStorage,
 };

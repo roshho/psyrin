@@ -144,47 +144,68 @@ declare var smartCareOpenPanel: () => void;
       status.hidden = false;
     }
 
+    function invalidateConfirmation() {
+      reviewed.checked = false;
+      discardConfirmed.checked = false;
+      submit.disabled = true;
+    }
+
     function updateChart() {
       const context = smartCareContext();
       const id = context.clientId;
-      let active = false;
+      let scope: SmartCareFilingScope | undefined;
+      let next = "";
       let scopeMessage = "Open a signed-in SmartCare training chart.";
       if (/^[1-9]\d*$/.test(id)) {
         try {
-          startSmartCareRun("check_chart").requireOperation(id, "catalog_lookup");
-          active = true;
+          const run = startSmartCareRun("check_chart");
+          const verified = run.filingScope(id);
+          next = run.chartConfirmation(id);
+          scope = verified;
         } catch (error) {
           if (error instanceof SmartCareContextError) scopeMessage = error.message;
         }
       }
-      const next = active ? JSON.stringify([id, context]) : "";
       if (next !== chartKey) {
-        reviewed.checked = false;
-        discardConfirmed.checked = false;
+        invalidateConfirmation();
         chartKey = next;
       }
-      const nextRecovery = active ? JSON.stringify([id, context.operator, context.timestamp]) : "";
+      const nextRecovery = scope ? JSON.stringify([scope, context.timestamp]) : "";
       if (nextRecovery !== recoveryKey) {
         pendingReviewId = undefined;
         discardConfirmed.checked = false;
         recoveryKey = nextRecovery;
       }
-      chart.textContent = active ? `Current client ${id}` : scopeMessage;
-      const ready = active && !running;
+      chart.textContent = scope ? `Current client ${id}` : scopeMessage;
+      const ready = Boolean(scope) && !running;
       for (const input of [file, reviewed, discardConfirmed]) input.disabled = !ready;
       recovery.hidden = !pendingReviewId;
       submit.disabled = !(ready && file.files?.length && reviewed.checked);
       close.disabled = running;
-      return active ? id : undefined;
+      return scope ? id : undefined;
     }
 
     form.addEventListener("change", updateChart);
-    form.addEventListener("focusin", updateChart);
-    close.addEventListener("click", () => host.remove());
+    panel.addEventListener("focusin", updateChart);
+    // SmartCare can switch away and back while the panel lacks focus, leaving the same chart key.
+    panel.addEventListener("focusout", event => {
+      if (!panel.contains((event as FocusEvent).relatedTarget as Node | null)) invalidateConfirmation();
+    });
+    const view = document.defaultView!;
+    const outsidePanel = new view.AbortController();
+    document.addEventListener("pointerdown", event => {
+      if (!event.composedPath().includes(host)) invalidateConfirmation();
+    }, { capture: true, signal: outsidePanel.signal });
+    view.addEventListener("blur", invalidateConfirmation, { signal: outsidePanel.signal });
+    close.addEventListener("click", () => {
+      outsidePanel.abort();
+      host.remove();
+    });
     progress.addEventListener("cancel", event => event.preventDefault());
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const clientId = updateChart();
+      const confirmedChart = chartKey;
       const selected = file.files?.[0];
       if (!clientId || !selected || submit.disabled) return;
       const runRecoveryKey = recoveryKey;
@@ -201,6 +222,7 @@ declare var smartCareOpenPanel: () => void;
         progressPhase.textContent = `${phaseNames.preflight}…`;
         progress.showModal();
         const result = await globalThis.smartCareFile(selected, {
+          confirmedChart,
           confirmedDiscardedPendingId,
           onCheckpointWarning(_clientId, changes) {
             checkpointList.replaceChildren(...changes.map(change => {
@@ -269,8 +291,8 @@ declare var smartCareOpenPanel: () => void;
   }
 
   function resultMessage(result: SmartCareFilingResult) {
-    if (result.status === "filed") return `Filed · document ${result.documentId} verified In Progress.`;
-    if (result.status === "already_filed") return `Already filed · document ${result.documentId} verified In Progress.`;
+    if (result.status === "filed") return `Filed · document ${result.documentId} verified In Progress with the requested diagnosis rows.`;
+    if (result.status === "already_filed") return `Already filed · document ${result.documentId} verified In Progress with the requested diagnosis rows.`;
     if ("operation" in result && result.operation) {
       return `${result.reason} ${result.operation} · ${result.phase}${result.runRef ? ` · ${result.runRef}` : ""}`;
     }

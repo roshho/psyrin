@@ -39,14 +39,29 @@ declare var smartCareReadback: (input?: SmartCareReadbackInput | null) => Promis
 
 type SmartCareRequestFailure = import("./smartcare-api.mjs").SmartCareRequestFailure;
 type SmartCareOperation = import("./smartcare-api.mjs").SmartCareOperation;
+type SmartCareTransportOperation = Exclude<SmartCareOperation, "pending_delete" | "unsigned_validation">;
+type SmartCareFilingWrite = "draft_new" | "grid_delete" | "grid_insert" | "autosave" | "unsigned_save";
 type SmartCareDocumentsOperation = "documents_list" | "documents_page" | "document_editor";
 type SmartCareChartReadOperation = SmartCareDocumentsOperation | "pending_list" | "pending_editor";
 type SmartCareChartReadEvidence = Readonly<{
   serverScope: string;
   clinicIdentity: "server_scope" | "metadata";
 }>;
-type SmartCarePendingListEvidence = SmartCareChartReadEvidence & Readonly<{ clientId: string }>;
+type SmartCareSavedEditorEvidence = SmartCareChartReadEvidence & Readonly<{
+  revisionDataset: "required" | "optional";
+  filingOwnership?: string;
+}>;
+type SmartCarePendingListEvidence = SmartCareChartReadEvidence & Readonly<{ clientId: string; filingReference?: string }>;
 type SmartCarePendingItem = Readonly<{ screen: string; id: string; documentId: string; token?: string }>;
+type SmartCareDraftRestorationEvidence = Readonly<{ targetAtUse: string }>;
+type SmartCareFilingWriteEvidence = SmartCareDraftRestorationEvidence & Readonly<{ receiptBinding: string }>;
+type SmartCareUnsignedSaveEvidence = SmartCareFilingWriteEvidence & Readonly<{
+  unsignedValidation: string;
+  rejectionCleanup: string;
+}>;
+type SmartCareSavedReceipt =
+  | { documentId: "0" }
+  | { documentId: string; documentVersion: string; revision: string; validationPassed: boolean };
 
 var SmartCareContextError = class extends Error {
   constructor(readonly failure: SmartCareRequestFailure) {
@@ -81,7 +96,11 @@ type SmartCareDeploymentApproval = Readonly<{
     clientIds: readonly string[];
     operationEvidence: Readonly<Partial<{
       [Operation in SmartCareOperation]: Operation extends "pending_list" ? SmartCarePendingListEvidence :
-        Operation extends SmartCareChartReadOperation ? SmartCareChartReadEvidence : string;
+        Operation extends "document_editor" ? SmartCareSavedEditorEvidence :
+        Operation extends SmartCareChartReadOperation ? SmartCareChartReadEvidence :
+        Operation extends "draft_delete" ? SmartCareDraftRestorationEvidence :
+        Operation extends "unsigned_save" ? SmartCareUnsignedSaveEvidence :
+        Operation extends SmartCareFilingWrite ? SmartCareFilingWriteEvidence : string;
     }>>;
   }>>;
 }>;
@@ -95,15 +114,28 @@ type SmartCareOperationContract = Readonly<{
 }>;
 
 type SmartCareRun = ReturnType<typeof startSmartCareRun>;
+type SmartCareFilingScope = readonly [origin: string, applicationBase: string, clinic: string, clientId: string, operator: string];
 
 var startSmartCareRun = (() => {
   // Enrollment requires independent evidence and integration-owner review. See docs/smartcare-request-inventory.md.
   const approvedDeployments: readonly SmartCareDeploymentApproval[] = [];
   const documentsOperations = ["documents_list", "documents_page", "document_editor"] as const;
   const chartReadOperations = [...documentsOperations, "pending_list", "pending_editor"] as const;
-  const supportedOperations: readonly SmartCareOperation[] = ["catalog_lookup", ...chartReadOperations];
+  const filingWrites = ["draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save"] as const;
+  const supportedOperations: readonly SmartCareOperation[] = ["catalog_lookup", ...chartReadOperations, "draft_delete"];
   const maxDocumentsPages = 100;
   const icd10Pattern = /^[A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?$/;
+  const positiveId = /^[1-9]\d*$/;
+  const filingReference = "PsyrinFilingAttempt";
+  const filingToken = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+  const documentNamespace = "http://tempuri.org/DataSetDocumentMaster.xsd";
+  const schemaInstance = "http://www.w3.org/2001/XMLSchema-instance";
+  const namespaces = { _xmlns: documentNamespace, "_xmlns:xsi": schemaInstance };
+  const navigation = "DocumentNavigationId=0^DocumentNavigationName=Diagnosis Document";
+  const gridTarget = {
+    UCName: "/ICD10Diagnosis/Documents/ICDTenDiagnosis.ascx", parentChildUcName: "CustomGrid",
+    PrimaryKey: "DocumentDiagnosisCodeId", TabIndex: "0", FormSectionGroupId: "",
+  };
   const pendingLink = new RegExp(
     String.raw`^\s*OpenUnsavedChangesDocument\(\s*\d+,\s*([1-9]\d*),\s*unescape\('[^']*'\),\s*\d+,\s*unescape\('[^']*'\),` +
     String.raw`\s*(\d+),\s*(\d+),\s*(0|[1-9]\d*),\s*unescape\('[^']*'\),\s*\d+,\s*([1-9]\d*),\s*(0|[1-9]\d*)` +
@@ -119,7 +151,7 @@ var startSmartCareRun = (() => {
     "historyId", "gridSourceFilter", "FormSectionGroupId",
   ];
   const documentFields = ["ajaxRequest", "historyId", "requestParametersValues"];
-  const operations: Readonly<Record<SmartCareOperation, SmartCareOperationContract>> = {
+  const operations: Readonly<Record<SmartCareTransportOperation, SmartCareOperationContract>> = {
     catalog_lookup: {
       path: "/ICD10Diagnosis/GenericHandlers/ICDTenDiagnosisDocumentHandler.ashx",
       fields: ["requestParametersValues"], effect: "read",
@@ -165,24 +197,43 @@ var startSmartCareRun = (() => {
       fields: [...documentFields, '"', "TabIndex", "xmlString", "BrowserWindowTimeStamp", "xml2jsonSuccess", "DFATabIndex"],
       effect: "write",
     },
-    unsigned_validation: {
-      path: "/BasePages/Documents.aspx", query: screenQuery, action: "validatedocument",
-      fields: documentFields, effect: "write",
-    },
-    pending_delete: {
-      path: "/AjaxUnSavedChanges.aspx", query: { FunctionName: "DeleteUnsavedChangesById" },
-      fields: ["UnsavedChangeId"], effect: "write",
-    },
     draft_delete: {
       path: "/BasePages/Documents.aspx", query: screenQuery, action: "deletedocument", fields: documentFields, effect: "write",
     },
   };
+
+  function diagnosisXml(row: SmartCareDiagnosisInput, mapping: SmartCareCatalogMapping, order: number) {
+    const xml = document.implementation.createDocument(null, "MainDataSet");
+    xml.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:xsi", schemaInstance);
+    const diagnosis = xml.createElement("DocumentDiagnosisCodes");
+    const fields = {
+      ICD10Code: row.icd10, ICD9Code: null, ICD10CodeId: mapping.ICD10CodeId, SNOMEDCODE: mapping.SNOMEDCTCode,
+      SNOMEDCTCodeId: mapping.SNOMEDCTCodeId, SNOMEDCTDescription: mapping.SNOMEDCTDescription, DSMDescription: mapping.DSMDescription,
+      RuleOut: "N", RuleOutText: null, DiagnosisType: smartCareDiagnosisTypes.get(row.type), Specifier: null,
+      Severity: smartCareDiagnosisSeverities.get(row.severity ?? ""), Source: null, Remission: null, DiagnosisOrder: order, Billable: mapping.Billable,
+      Comments: null, PushToClientClinicalProblem: "N", ProgramId: -1, SUD: "N", DocumentDiagnosisCodeId: null,
+      DocumentVersionId: "-1", DiagnosisTypeText: row.type, SeverityText: row.severity || null, RemissionText: null, ProgramIdText: " ",
+    };
+    for (const [name, value] of Object.entries(fields)) {
+      const element = xml.createElement(name);
+      if (value == null) element.setAttributeNS(schemaInstance, "xsi:nil", "true");
+      else element.textContent = String(value);
+      diagnosis.appendChild(element);
+    }
+    xml.documentElement.appendChild(diagnosis);
+    return new XMLSerializer().serializeToString(xml);
+  }
 
   return function startSmartCareRun(phase: SmartCarePhase, trace?: SmartCareTrace) {
     const context = Object.freeze(smartCareContext());
     const runRef = globalThis.crypto?.randomUUID?.();
     let verifiedAllDates = false;
     let lastPending: readonly SmartCarePendingItem[] = [];
+    let verifiedPendingEmpty = false;
+    let verifiedRestoreTarget: SmartCareDocument | undefined;
+    let latestDocuments: ReadonlyMap<string, SmartCareDocument> | undefined;
+    let stagedFiling: Readonly<{ attempt: string; pendingId: string; author: string; rows: readonly SmartCareDiagnosisInput[] }> | undefined;
+    let verifiedStagedPending: SmartCarePendingItem | undefined;
     const page = new URL(location.href);
     const deployment = approvedDeployments.find(approval =>
       approval.environment === "training" && page.protocol === "https:" && !page.username && !page.password &&
@@ -203,7 +254,7 @@ var startSmartCareRun = (() => {
       const current = smartCareContext();
       if (!context.timestamp || current.timestamp !== context.timestamp || !/^[1-9]\d*$/.test(context.operator) ||
           current.operator !== context.operator || !/^[1-9]\d*$/.test(context.historyId) || !/^\d+$/.test(context.bannerTab) ||
-          !current.historyXml || (isChartReadOperation(operation) && current.historyXml !== context.historyXml)) {
+          !context.historyXml || current.historyXml !== context.historyXml) {
         stop("session_unavailable", operation, "The SmartCare browser session is unavailable or changed.");
       }
       if (!account?.role || !account.sessionEvidence) {
@@ -233,25 +284,76 @@ var startSmartCareRun = (() => {
       return chartReadOperations.some(candidate => candidate === operation);
     }
 
+    function isFilingWrite(operation: SmartCareOperation): operation is SmartCareFilingWrite {
+      return filingWrites.some(candidate => candidate === operation);
+    }
+
     function isApprovedOperation(account: SmartCareDeploymentApproval["accounts"][string], clientId: string, operation: SmartCareOperation) {
+      if (operation === "pending_delete" || operation === "unsigned_validation") return false;
       if (!supportedOperations.includes(operation) || !Object.hasOwn(operations, operation) ||
           !Object.hasOwn(account.operationEvidence, operation)) return false;
       if (isChartReadOperation(operation)) {
         const evidence = account.operationEvidence[operation];
+        const revisionDataset = account.operationEvidence.document_editor?.revisionDataset;
         return typeof evidence?.serverScope === "string" && Boolean(evidence.serverScope.trim()) &&
           (evidence.clinicIdentity === "server_scope" || evidence.clinicIdentity === "metadata") &&
+          (operation !== "document_editor" || revisionDataset === "required" || revisionDataset === "optional") &&
           (operation !== "pending_list" || account.operationEvidence.pending_list?.clientId === clientId);
+      }
+      if (operation === "draft_delete") {
+        const evidence = account.operationEvidence.draft_delete;
+        return typeof evidence?.targetAtUse === "string" && Boolean(evidence.targetAtUse.trim());
+      }
+      if (isFilingWrite(operation)) {
+        const evidence = account.operationEvidence[operation];
+        const save = account.operationEvidence.unsigned_save;
+        return hasEvidence(evidence?.targetAtUse) && hasEvidence(evidence?.receiptBinding) &&
+          (operation !== "unsigned_save" || (hasEvidence(save?.unsignedValidation) && hasEvidence(save?.rejectionCleanup)));
       }
       return Boolean(account.operationEvidence[operation]);
     }
 
-    function rejectResponseScope(operation: SmartCareChartReadOperation): never {
+    function hasEvidence(value: unknown) {
+      return typeof value === "string" && Boolean(value.trim());
+    }
+
+    function rejectResponseScope(operation: SmartCareOperation): never {
       return stop("scope_denied", operation, "SmartCare did not confirm the authorized response scope.");
     }
 
+    function requireReceiptIdentity(
+      clientId: string, operation: SmartCareFilingWrite | "draft_delete",
+      receipt: Record<string, unknown>, identity: Record<string, string>,
+    ) {
+      const expected = {
+        ClientId: clientId, ClinicId: deployment!.clinic, OperatorId: context.operator, HistoryId: context.historyId,
+        ScreenId: "978", Action: operations[operation].query?.FunctionName ?? operations[operation].action!, ...identity,
+      };
+      if (!Object.entries(expected).every(([name, value]) => smartCareIdentityMatches(receipt[name], value)) ||
+          !smartCareResponseFieldsAgree(receipt, { FunctionName: expected.Action }) ||
+          !smartCareResponseFieldsAgree(receipt.ObjectDocumentInformation as Record<string, unknown> | undefined, expected)) {
+        rejectResponseScope(operation);
+      }
+    }
+
+    function readSavedRevision(
+      clientId: string, operation: "document_editor" | "unsigned_save", documentId: string, version: string, datasetXml: unknown,
+    ) {
+      const dataset = smartCareEditorDataset(datasetXml);
+      const identity = new Map([["ClinicId", deployment!.clinic], ["ClientId", clientId], ["DocumentId", documentId]]);
+      if (dataset && [...dataset.querySelectorAll("ClinicId, ClientId, DocumentId")].some(field =>
+        field.children.length || field.textContent !== identity.get(field.localName))) {
+        rejectResponseScope(operation);
+      }
+      const revision = smartCareDraftRevision(dataset, documentId);
+      if (!revision) throw new SmartCareResponseError("SmartCare did not confirm the expected saved revision.");
+      if (revision.number !== version) throw new SmartCareResponseError("The saved document version changed from the expected version.");
+      return revision.identity;
+    }
+
     async function dispatch(
-      clientId: string, operation: SmartCareOperation, fields: Record<string, string>,
-      recordReceipt?: (text: string) => void,
+      clientId: string, operation: SmartCareTransportOperation, fields: Record<string, string>,
+      recordReceipt?: (text: string) => void | Promise<void>,
     ) {
       const { deployment } = requireOperation(clientId, operation);
       const contract = operations[operation];
@@ -271,6 +373,7 @@ var startSmartCareRun = (() => {
       const name = contract.path.split("/").at(-1)!;
       const started = trace ? performance.now() : 0;
       let text: string;
+      requireOperation(clientId, operation);
       try {
         const response = await fetch(url, {
           method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "manual",
@@ -305,7 +408,7 @@ var startSmartCareRun = (() => {
 
       // The caller may retain a validated write receipt from the original request after a tab change.
       try {
-        if (contract.effect === "write") recordReceipt?.(text);
+        if (contract.effect === "write" && recordReceipt) await recordReceipt(text);
       } finally {
         requireOperation(clientId, operation);
       }
@@ -345,6 +448,7 @@ var startSmartCareRun = (() => {
       requireOperation(clientId, "documents_list");
       if (allDates) {
         verifiedAllDates = false;
+        latestDocuments = undefined;
         requireOperation(clientId, "documents_page");
       }
       const chart = `clientId=${clientId}^clientName=${context.clientName}`;
@@ -384,12 +488,15 @@ var startSmartCareRun = (() => {
         }
       }
       verifiedAllDates = true;
+      latestDocuments = documents;
       return documents;
     }
 
     async function readChartPending(clientId: string) {
       const operation = "pending_list";
       lastPending = [];
+      verifiedPendingEmpty = false;
+      verifiedStagedPending = undefined;
       const { deployment, account } = requireOperation(clientId, operation);
       if (!verifiedAllDates) {
         stop("scope_denied", operation, "The authorized chart's Documents list must be verified first.");
@@ -413,6 +520,7 @@ var startSmartCareRun = (() => {
       }
       if (result.UnsavedChangeHTML === "") {
         if (!smartCareIdentityMatches(result.UnsavedChangeId, "0")) rejectResponseScope(operation);
+        verifiedPendingEmpty = true;
         return [];
       }
       const entries = [...parseSmartCareHtml(result.UnsavedChangeHTML).querySelectorAll("a, [onclick]")];
@@ -440,12 +548,24 @@ var startSmartCareRun = (() => {
       return lastPending;
     }
 
-    async function readSavedEditor(clientId: string, documentId: string) {
+    function requireSavedOwnershipEvidence(clientId: string) {
+      const evidence = requireOperation(clientId, "document_editor").account.operationEvidence.document_editor?.filingOwnership;
+      if (typeof evidence !== "string" || !evidence.trim()) {
+        stop("scope_denied", "document_editor", "SmartCare filing ownership evidence is unapproved for this scope.");
+      }
+    }
+
+    async function readSavedEditor(clientId: string, { documentId, version }: SmartCareDocument, filingAttempt?: string) {
+      if (filingAttempt) requireSavedOwnershipEvidence(clientId);
       const chart = `clientId=${clientId}^clientName=${context.clientName}`;
-      const { content, metadata, clinic } = await readChartScreen(clientId, "document_editor", {
+      const { content, metadata } = await readChartScreen(clientId, "document_editor", {
         DFATabIndex: "undefined", requestParametersValues: `DocumentId=${documentId}^MoreDetail=N^${chart}`,
       });
       const info = metadata?.ObjectDocumentInformation;
+      if (filingAttempt && (metadata?.FilingAttempt !== filingAttempt ||
+          !smartCareIdentityMatches(metadata.FilingOperatorId, context.operator))) {
+        stop("scope_denied", "document_editor", "SmartCare did not confirm ownership of the saved filing.");
+      }
       const documentIds = smartCareSerializedDocumentIds(content);
       if (!smartCareResponseFieldsAgree(metadata, { DocumentId: documentId }) ||
           !smartCareResponseFieldsAgree(info, { DocumentId: documentId }) ||
@@ -463,20 +583,16 @@ var startSmartCareRun = (() => {
       if (info.CurrentVersionStatusName !== "In Progress") {
         throw new SmartCareResponseError("The editor response did not confirm the document is In Progress.");
       }
-      const dataset = smartCareEditorDataset(metadata.PageDataSetXml);
-      const identity = new Map([["ClinicId", clinic], ["ClientId", clientId], ["DocumentId", documentId]]);
-      if (dataset && [...dataset.querySelectorAll(":root > Documents > *, :root > DocumentVersions > *")].some(field =>
-        identity.has(field.localName) && field.textContent !== identity.get(field.localName))) {
-        rejectResponseScope("document_editor");
-      }
-      return { diagnoses: readSmartCareDiagnosisGrid(content), revision: smartCareDraftRevision(dataset, documentId),
-        dataset, author: info.Author };
+      const evidence = requireOperation(clientId, "document_editor").account.operationEvidence.document_editor!;
+      const revision = !filingAttempt && evidence.revisionDataset === "optional" && metadata.PageDataSetXml === undefined
+        ? undefined : readSavedRevision(clientId, "document_editor", documentId, version, metadata.PageDataSetXml);
+      return { diagnoses: readSmartCareDiagnosisGrid(content), revision };
     }
 
-    async function readVerifiedPendingEditor(clientId: string, item: SmartCarePendingItem, expectedDocumentId: string) {
+    async function readPendingEditor(clientId: string, item: SmartCarePendingItem) {
       const operation = "pending_editor";
       requireOperation(clientId, operation);
-      if (!lastPending.includes(item) || item.screen !== "978" || item.documentId !== expectedDocumentId) {
+      if (!lastPending.includes(item) || item.screen !== "978" || item.documentId !== "0") {
         stop("scope_denied", operation, "The pending edit is not verified for this filing.");
       }
       const { id, documentId } = item;
@@ -501,13 +617,22 @@ var startSmartCareRun = (() => {
         field.textContent !== expected.get(field.localName))) {
         rejectResponseScope(operation);
       }
-      return { diagnoses: readSmartCareDiagnosisGrid(content), dataset, author: info.Author,
-        status: info.CurrentVersionStatusName, concurrent: metadata.UnsavedConcurrency !== "False" };
+      const rows = readSmartCareDiagnosisGrid(content);
+      if (stagedFiling?.pendingId === item.id) {
+        const expected = stagedFiling.rows;
+        if (rows.length !== expected.length || rows.some((row, index) =>
+          row.icd10 !== expected[index].icd10 || row.type !== expected[index].type || row.severity !== (expected[index].severity ?? ""))) {
+          throw new SmartCareResponseError("The pending item's ordered diagnosis rows differ from the recorded rows.");
+        }
+        verifiedStagedPending = item;
+      }
+      return rows;
     }
 
     async function readChartDocuments(
-      clientId: string, allDates: boolean, documentId?: string,
+      clientId: string, allDates: boolean, documentId?: string, filingAttempt?: string,
     ): Promise<Extract<SmartCareReadbackResult, { status: "listed" | "not_in_list_response" | "not_in_progress" | "read" }>> {
+      verifiedRestoreTarget = undefined;
       const listing = allDates ? "documents_page" : "documents_list";
       const documents = await listChartDocuments(clientId, allDates);
       requireOperation(clientId, listing);
@@ -516,39 +641,237 @@ var startSmartCareRun = (() => {
       if (!entry) return { status: "not_in_list_response", clientId, documentId, documents: [...documents.values()] };
       if (entry.status !== "In Progress") return { status: "not_in_progress", clientId, document: entry };
 
-      const { diagnoses, revision } = await readSavedEditor(clientId, entry.documentId);
+      const { diagnoses, revision } = await readSavedEditor(clientId, entry, filingAttempt);
       const confirmedDocuments = await listChartDocuments(clientId, allDates);
       requireOperation(clientId, listing);
       const confirmed = confirmedDocuments.get(entry.documentId);
       if (!confirmed || confirmed.status !== entry.status || confirmed.version !== entry.version) {
         throw new SmartCareResponseError("The Diagnosis Document status or version changed between the Documents list and editor reads.");
       }
+      if (allDates && filingAttempt && revision) verifiedRestoreTarget = Object.freeze(confirmed);
       return { status: "read", clientId, document: confirmed, diagnoses, documents: [...confirmedDocuments.values()],
         ...(revision ? { revision } : {}) };
     }
 
+    function pageReceipt(html: string) {
+      return smartCarePageResponse(parseSmartCareHtml(html));
+    }
+
+    function requireStageReceipt(
+      clientId: string, operation: "draft_new" | "grid_delete" | "grid_insert", html: string,
+      identity: Record<string, string> = {},
+    ) {
+      const receipt = pageReceipt(html);
+      requireReceiptIdentity(clientId, operation, receipt, { DocumentId: "0", ...identity });
+      if (!smartCareResponseFieldsAgree(receipt, { UnsavedChangeId: "0" }) ||
+          !smartCareResponseFieldsAgree(receipt.ObjectDocumentInformation, { UnsavedChangeId: "0" })) {
+        rejectResponseScope(operation);
+      }
+      if (receipt.RequestProcessed !== true || receipt.ErrorInfo !== "" || receipt.ErrorHTML !== "") {
+        throw new SmartCareResponseError("SmartCare did not confirm the staging request.");
+      }
+      return receipt;
+    }
+
+    function readNewDraft(clientId: string, html: string) {
+      const operation = "draft_new";
+      const receipt = requireStageReceipt(clientId, operation, html);
+      const author = receipt.ObjectDocumentInformation?.Author;
+      const dataset = smartCareEditorDataset(receipt.PageDataSetXml);
+      const documents = dataset?.querySelectorAll(":root > Documents");
+      const authors = documents?.[0]?.querySelectorAll(":scope > AuthorId");
+      const expected = new Map(Object.entries({
+        ClientId: clientId, ClinicId: deployment!.clinic, DocumentId: "0", AuthorId: context.operator,
+        OperatorId: context.operator, HistoryId: context.historyId, ScreenId: "978", UnsavedChangeId: "0",
+      }));
+      if (dataset && [...dataset.querySelectorAll([...expected.keys()].join(", "))].some(field =>
+        field.textContent !== expected.get(field.localName))) {
+        rejectResponseScope(operation);
+      }
+      if (!smartCareResponseFieldsAgree(receipt, { AuthorId: context.operator }) ||
+          !smartCareResponseFieldsAgree(receipt.ObjectDocumentInformation, { AuthorId: context.operator })) {
+        rejectResponseScope(operation);
+      }
+      if (documents?.length !== 1 || authors?.length !== 1 || authors[0].textContent !== context.operator ||
+          typeof author !== "string" || !author.trim() || /[=^\p{Cc}]/u.test(author)) {
+        throw new SmartCareResponseError("SmartCare did not confirm the new draft and author for the selected chart.");
+      }
+      const copied = new Set<string>();
+      for (const row of dataset!.querySelectorAll("DocumentDiagnosisCodes")) {
+        const ids = row.querySelectorAll(":scope > DocumentDiagnosisCodeId");
+        const versions = row.querySelectorAll(":scope > DocumentVersionId");
+        const id = ids[0]?.textContent ?? "";
+        if (row.parentElement !== dataset || ids.length !== 1 || !/^-[1-9]\d*$/.test(id) || copied.has(id) ||
+            versions.length !== 1 || versions[0].textContent !== "-1") {
+          throw new SmartCareResponseError("The copied diagnosis could not be identified as a row in the new draft.");
+        }
+        copied.add(id);
+      }
+      return { author, copied };
+    }
+
+    function requireFiling(clientId: string) {
+      for (const operation of Object.keys(operations) as SmartCareTransportOperation[]) requireOperation(clientId, operation);
+      requireSavedOwnershipEvidence(clientId);
+    }
+
+    function filingScope(clientId: string): SmartCareFilingScope {
+      const { deployment } = assertScope(clientId, "documents_list");
+      return [deployment.origin, deployment.applicationBase, deployment.clinic, clientId, context.operator];
+    }
+
+    function chartConfirmation(clientId: string) {
+      requireFiling(clientId);
+      return JSON.stringify([filingScope(clientId), context]);
+    }
+
+    async function stageFiling(
+      { clientId, diagnoses, mappings }: SmartCarePreparedInput, attempt: string,
+      markAutosave: () => void, recordPending: (id: string) => void,
+    ) {
+      requireFiling(clientId);
+      if (!latestDocuments || [...latestDocuments.values()].some(row => row.status === "In Progress") ||
+          !verifiedPendingEmpty || stagedFiling || !filingToken.test(attempt) || !diagnoses.length) {
+        stop("scope_denied", "draft_new", "The starting state is not verified for a new filing.");
+      }
+      const rows = diagnoses.map((row, index) => {
+        const mapping = mappings.get(row.icd10);
+        const severity = row.severity ?? "";
+        if (!mapping || !icd10Pattern.test(row.icd10) ||
+            !smartCareDiagnosisTypes.has(row.type) || !smartCareDiagnosisSeverities.has(severity)) {
+          stop("scope_denied", "grid_insert", "The diagnosis rows do not match the approved filing.");
+        }
+        return {
+          xml: diagnosisXml(row, mapping, index + 1),
+          identity: { ICD10Code: row.icd10, DiagnosisOrder: String(index + 1), DiagnosisTypeText: row.type, SeverityText: severity },
+        };
+      });
+      verifiedPendingEmpty = false;
+      verifiedRestoreTarget = undefined;
+      const historyId = context.historyId;
+      const { author, copied } = readNewDraft(clientId, await dispatch(clientId, "draft_new", {
+        ajaxRequest: "true", historyId, requestParametersValues: `NoteType=0^${navigation}^CDAGProgramId=0`,
+      }));
+      for (const id of copied) {
+        const html = await dispatch(clientId, "grid_delete", {
+          ...gridTarget, PrimaryKeyValue: id, dataGridID: "CustomGrid", historyId,
+          gridSourceFilter: "IsNull(RecordDeleted,'N')<>'Y'", DFACommonControlId: "",
+        });
+        requireStageReceipt(clientId, "grid_delete", html, { PrimaryKeyValue: id, DocumentVersionId: "-1" });
+      }
+      for (const row of rows) {
+        const html = await dispatch(clientId, "grid_insert", {
+          ...gridTarget, ajaxRequest: "true", xmlstring: row.xml, PrimaryKeyValue: "", GridDivName: "InsertGrid",
+          dataGridID: "undefined", gridSourceFilter: "", CurrentBannerTabIndex: context.bannerTab, historyId, gridSortOrder: "",
+        });
+        requireStageReceipt(clientId, "grid_insert", html, { ...row.identity, DocumentVersionId: "-1" });
+      }
+      requireOperation(clientId, "autosave");
+      markAutosave();
+      await dispatch(clientId, "autosave", {
+        UnsavedChangesXML: JSON.stringify({ DataSetDocumentMaster: { Documents: { AuthorId: context.operator }, ...namespaces } }),
+        UnsavedChangeId: "0", TableList: "DocumentDiagnosis,DocumentDiagnosisFactors", callBackFunctionName: "",
+        CustomScreenFilters: `${filingReference}=${attempt}`, ParentChildXML: "null", CurrentTabId: context.bannerTab, xml2jsonSuccess: "Y",
+      }, text => {
+        const receipt = parseSmartCareObject(text);
+        const pendingId = String(receipt.UnsavedChangeId);
+        requireReceiptIdentity(clientId, "autosave", receipt, { FilingAttempt: attempt, DocumentId: "0", UnsavedChangeId: pendingId });
+        if (!positiveId.test(pendingId) || receipt.Error !== "" || receipt.DSXmlMergeError !== "") {
+          throw new SmartCareResponseError("SmartCare did not confirm the pending draft.");
+        }
+        recordPending(pendingId);
+        stagedFiling = Object.freeze({ attempt, pendingId, author, rows: diagnoses.map(row => ({ ...row })) });
+      });
+    }
+
+    async function saveFiling(
+      clientId: string, item: SmartCarePendingItem, attempt: string,
+      markSave: () => void, recordSave: (receipt: SmartCareSavedReceipt) => Promise<void>,
+    ) {
+      const operation = "unsigned_save";
+      requireOperation(clientId, operation);
+      requireOperation(clientId, "draft_delete");
+      // The server must bind the exact staged contents to the pending ID when applying this update.
+      const staged = stagedFiling;
+      const starting = latestDocuments;
+      if (!starting || !staged || staged.attempt !== attempt || item !== verifiedStagedPending ||
+          item !== lastPending[0] || lastPending.length !== 1 ||
+          item.id !== staged.pendingId || item.screen !== "978" || item.documentId !== "0" || (item.token && item.token !== attempt)) {
+        stop("scope_denied", operation, "The pending draft is not verified for this filing.");
+      }
+      lastPending = [];
+      stagedFiling = undefined;
+      verifiedStagedPending = undefined;
+      markSave();
+      await dispatch(clientId, operation, {
+        ajaxRequest: "true", '"': "", TabIndex: "0", historyId: context.historyId,
+        xmlString: JSON.stringify({ DataSetDocumentMaster: namespaces }), BrowserWindowTimeStamp: context.timestamp!,
+        xml2jsonSuccess: "Y", DFATabIndex: "undefined",
+        requestParametersValues: [
+          `UnsavedChangeId=${staged.pendingId}`, `documentId=0^${navigation}`, "IsRecordExistForProxy=0",
+          `newAuhorId=${context.operator}`, `newauthorname=${staged.author}`, "associatedNoteScreenId=0",
+          "KeyScreenTabName=", "checkForWarnings=1", "ActionSignOrComplete=true",
+        ].join("^"),
+      }, async text => {
+        const receipt = pageReceipt(text);
+        const info = receipt.ObjectDocumentInformation;
+        const documentId = String(info?.DocumentId ?? "");
+        const documentVersion = String(receipt.DocumentVersion ?? "");
+        requireReceiptIdentity(clientId, operation, receipt, {
+          FilingAttempt: attempt, UnsavedChangeId: staged.pendingId, DocumentId: documentId,
+        });
+        const { ValidationInfoHTML, WarningInfoHTML, ErrorInfo, ErrorHTML } = receipt;
+        const reports = [ValidationInfoHTML, WarningInfoHTML, ErrorInfo, ErrorHTML];
+        if (receipt.RequestProcessed !== true || ErrorInfo !== "" || ErrorHTML !== "" ||
+            !reports.every(value => typeof value === "string") ||
+            !smartCareIdentityMatches(info?.DocumentId, documentId)) {
+          throw new SmartCareResponseError("SmartCare did not establish successful unsigned validation.");
+        }
+        if (documentId === "0" && documentVersion === "0" && info.CurrentVersionStatusName === "New" &&
+            Boolean(ValidationInfoHTML)) {
+          await recordSave({ documentId: "0" });
+          return;
+        }
+        const revision = positiveId.test(documentId) && positiveId.test(documentVersion) &&
+          info.CurrentVersionStatusName === "In Progress" && !starting.has(documentId)
+          ? readSavedRevision(clientId, operation, documentId, documentVersion, receipt.PageDataSetXml) : undefined;
+        if (!revision) throw new SmartCareResponseError("SmartCare did not establish successful unsigned validation.");
+        await recordSave({ documentId, documentVersion, revision, validationPassed: reports.every(value => value === "") });
+      });
+    }
+
     return Object.freeze({
       context,
+      filingScope,
+      chartConfirmation,
+      requireConfirmedChart(clientId: string, confirmation: string) {
+        if (chartConfirmation(clientId) !== confirmation) {
+          stop("scope_denied", "draft_new", "The chart or Flag Alert confirmation must be renewed.");
+        }
+      },
       readChartDocuments,
       readChartPending,
-      async readPendingEditor(clientId: string, item: SmartCarePendingItem) {
-        return (await readVerifiedPendingEditor(clientId, item, "0")).diagnoses;
+      readPendingEditor,
+      hasPendingReferenceEvidence(clientId: string) {
+        const evidence = requireOperation(clientId, "pending_list").account.operationEvidence.pending_list?.filingReference;
+        return typeof evidence === "string" && Boolean(evidence.trim());
       },
-      async openSavedDraftForCorrection(clientId: string, documentId: string, version: string) {
-        requireOperation(clientId, "grid_delete");
-        const draft = (await listChartDocuments(clientId, true)).get(documentId);
-        if (draft?.status !== "In Progress" || draft.version !== version) {
-          throw new SmartCareResponseError("The saved draft could not be confirmed for correction.");
+      async deleteFilingDraft(clientId: string, document: SmartCareDocument) {
+        const operation = "draft_delete";
+        if (document !== verifiedRestoreTarget || !verifiedPendingEmpty) {
+          stop("scope_denied", operation, "The restoration target is not verified for this filing.");
         }
-        return readSavedEditor(clientId, draft.documentId);
-      },
-      async openPendingDraftForCorrection(clientId: string, item: SmartCarePendingItem, version: string) {
-        requireOperation(clientId, "unsigned_save");
-        const draft = (await listChartDocuments(clientId, true)).get(item.documentId);
-        if (draft?.status !== "In Progress" || draft.version !== version) {
-          throw new SmartCareResponseError("The saved draft could not be confirmed for correction.");
+        verifiedRestoreTarget = undefined;
+        verifiedPendingEmpty = false;
+        const html = await dispatch(clientId, operation, {
+          ajaxRequest: "true", historyId: context.historyId,
+          requestParametersValues: `documentId=${document.documentId}^UnsavedChangeId=0^${navigation}`,
+        });
+        const receipt = pageReceipt(html);
+        requireReceiptIdentity(clientId, operation, receipt, { DocumentId: document.documentId, DocumentVersion: document.version });
+        if (receipt.RequestProcessed !== true || receipt.ErrorInfo !== "" || receipt.ErrorHTML !== "") {
+          throw new SmartCareResponseError("SmartCare did not confirm the restoration request.");
         }
-        return readVerifiedPendingEditor(clientId, item, draft.documentId);
       },
       requireOperation(clientId: string, operation: SmartCareOperation) {
         requireOperation(clientId, operation);
@@ -564,20 +887,13 @@ var startSmartCareRun = (() => {
         ].join("^");
         return dispatch(clientId, "catalog_lookup", { requestParametersValues });
       },
-      post(clientId: string, operation: SmartCareOperation, fields: Record<string, string>, recordReceipt?: (text: string) => void) {
-        if (operation === "catalog_lookup" || isChartReadOperation(operation)) {
-          stop("scope_denied", operation, "The SmartCare request does not match the approved operation.");
-        }
-        lastPending = [];
-        return dispatch(clientId, operation, fields, recordReceipt);
-      },
+      stageFiling,
+      saveFiling,
       permits(clientId: string, operation: SmartCareOperation) {
         const { account } = assertScope(clientId, operation);
         return isApprovedOperation(account, clientId, operation);
       },
-      requireFiling(clientId: string) {
-        for (const operation of Object.keys(operations) as SmartCareOperation[]) requireOperation(clientId, operation);
-      },
+      requireFiling,
       moveTo(next: SmartCarePhase) {
         phase = next;
         trace?.moveTo(next);
@@ -684,7 +1000,7 @@ function smartCareEditorDataset(data: unknown) {
   if (data === undefined || data === "") return;
   if (typeof data !== "string") throw new SmartCareResponseError("SmartCare returned an unrecognized editor dataset.");
   const xml = new DOMParser().parseFromString(data, "application/xml");
-  if (xml.documentElement.localName !== "DataSetDocumentMaster") {
+  if (xml.doctype || xml.documentElement.localName !== "DataSetDocumentMaster") {
     throw new SmartCareResponseError("SmartCare returned an unrecognized editor dataset.");
   }
   return xml.documentElement;
@@ -696,12 +1012,17 @@ function smartCareDraftRevision(dataset: Element | undefined, documentId: string
   if (versions?.length !== 1 || documents?.length !== 1) return;
   const [version] = versions;
   const [document] = documents;
-  if (document?.querySelector("DocumentId")?.textContent !== documentId ||
-      version?.querySelector("DocumentId")?.textContent !== documentId) return;
-  const values = [version.querySelector("DocumentVersionId")?.textContent,
-    version.querySelector("RevisionNumber")?.textContent, document?.querySelector("ModifiedDate")?.textContent,
-    version.querySelector("ModifiedDate")?.textContent];
-  if (values.every(value => value)) return JSON.stringify(values);
+  function readField(record: Element, name: string) {
+    const fields = record.querySelectorAll(`:scope > ${name}`);
+    if (fields.length === 1 && !fields[0].children.length) return fields[0].textContent;
+  }
+  if (readField(document, "DocumentId") !== documentId || readField(version, "DocumentId") !== documentId) return;
+  const number = readField(version, "RevisionNumber");
+  const versionId = readField(version, "DocumentVersionId");
+  const modified = [readField(document, "ModifiedDate"), readField(version, "ModifiedDate")];
+  if (number && /^[1-9]\d*$/.test(number) && versionId && /^[1-9]\d*$/.test(versionId) && modified.every(date => date?.trim())) {
+    return { number, identity: JSON.stringify([versionId, number, ...modified]) };
+  }
 }
 
 function smartCareSessionExpired(text: string) {
@@ -721,7 +1042,9 @@ globalThis.smartCareReadback = input => {
   return readSmartCare(input, startSmartCareRun("verify"));
 };
 
-async function readSmartCare(input: SmartCareReadbackInput | null | undefined, run: SmartCareRun): Promise<SmartCareReadbackResult> {
+async function readSmartCare(
+  input: SmartCareReadbackInput | null | undefined, run: SmartCareRun, filingAttempt?: string,
+): Promise<SmartCareReadbackResult> {
   const { clientId, documentId, diagnoses, allDates } = input ?? {};
   const id = String(clientId ?? "");
   const targetDocument = documentId == null ? undefined : String(documentId);
@@ -737,7 +1060,7 @@ async function readSmartCare(input: SmartCareReadbackInput | null | undefined, r
   }
 
   try {
-    const result = await run.readChartDocuments(id, Boolean(allDates), targetDocument);
+    const result = await run.readChartDocuments(id, Boolean(allDates), targetDocument, filingAttempt);
     if (result.status !== "read" || !diagnoses) return result;
     const { document, diagnoses: rows } = result;
     const match = rows.length === diagnoses.length && rows.every((actual, index) => {

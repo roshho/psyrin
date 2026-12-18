@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { test } = require("node:test");
-const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documentGrid, metadata, editor, pendingEntry } =
+const { openTab, loadPanel, loadModule, catalogApproval, legacyApproval, documentGrid, metadata, editor, pendingEntry,
+  filingScope, filingCheckpointKey } =
   require("./helpers/smartcare-browser.cjs");
 
 const diagnoses = [{ icd10: "A01.0", type: "Primary" }];
@@ -193,11 +194,13 @@ const documentsApproval = {
   ...catalogApproval,
   accounts: { 81: { ...catalogApproval.accounts[81], operationEvidence: {
     ...catalogApproval.accounts[81].operationEvidence,
-    documents_list: documentsScope, documents_page: documentsScope, document_editor: documentsScope,
+    documents_list: documentsScope, documents_page: documentsScope,
+    document_editor: { ...documentsScope, revisionDataset: "optional" },
   } } },
 };
 
-function documentsTab(t, { approval = documentsApproval, change = (_operation, html) => html } = {}) {
+function documentsTab(t, { approval = documentsApproval, change = (_operation, html) => html,
+  changeDataset = xml => xml } = {}) {
   const operations = [];
   const { tab, requests } = catalogTab(t, { config: { approval }, respond(url, options) {
     const parameters = options.body.get("requestParametersValues");
@@ -214,11 +217,12 @@ function documentsTab(t, { approval = documentsApproval, change = (_operation, h
         `<script>dxo.pageCount=2;dxo.pageIndex=${page};</script>`;
     } else if (url.pathname.endsWith("Documents.aspx") && options.body.get("action") === "") {
       operation = "editor";
-      html = editor(savedDraft, input.clientId, { ...scope, PageDataSetXml: `<DataSetDocumentMaster>
+      const dataset = `<DataSetDocumentMaster>
         <Documents><DocumentId>731</DocumentId><ModifiedDate>2026-04-01T18:15:00</ModifiedDate></Documents>
         <DocumentVersions><DocumentId>731</DocumentId><DocumentVersionId>290</DocumentVersionId><RevisionNumber>2</RevisionNumber>
           <ModifiedDate>2026-04-01T18:15:00</ModifiedDate></DocumentVersions>
-      </DataSetDocumentMaster>` });
+      </DataSetDocumentMaster>`;
+      html = editor(savedDraft, input.clientId, { ...scope, PageDataSetXml: changeDataset(dataset) });
     } else if (url.pathname.endsWith("ICDTenDiagnosisDocumentHandler.ashx")) {
       operation = "catalog";
       html = JSON.stringify([mapping]);
@@ -238,6 +242,7 @@ function pendingTab(t, { listEvidence, listResponse, beforeResponse, checkpoint,
   const editorEvidence = { serverScope: "Synthetic server validates the chart and listed pending item.", clinicIdentity: "metadata" };
   const approval = { ...documentsApproval, accounts: { 81: { ...account, clientIds: ["4101", "4102"], operationEvidence: {
     ...legacyApproval.accounts[1].operationEvidence, ...account.operationEvidence,
+    document_editor: { ...account.operationEvidence.document_editor, filingOwnership: "Synthetic ownership evidence." },
     pending_editor: editorEvidence, pending_list: listEvidence,
   } } } };
   const tab = openTab(t, {
@@ -272,7 +277,7 @@ function pendingTab(t, { listEvidence, listResponse, beforeResponse, checkpoint,
       } };
     },
   }, { approval, simulateWrites });
-  const key = "psyrin:filing:v1:81:4101";
+  const key = filingCheckpointKey(approval, "4101", "81");
   if (checkpoint) tab.localStorage.setItem(key, checkpoint);
   return { tab, operations, pendingRequests, checkpoint: () => tab.localStorage.getItem(key) };
 }
@@ -283,9 +288,11 @@ const pendingListEvidence = {
 };
 const localPending = { id: "87211", clientId: "4101", documentId: "0" };
 const readThroughPending = ["open", "page", "catalog", "open", "page", "pending"];
+const recoveryReads = ["open", "page", "pending"];
 const recoveryToken = randomUUID();
-const checkpointWithPending = { baseline: "[]", inputHash: "a".repeat(64), pendingId: localPending.id };
-const pendingCheckpoint = JSON.stringify({ ...checkpointWithPending, autosaveToken: recoveryToken });
+const pendingCheckpoint = JSON.stringify({ scope: filingScope(documentsApproval, "4101", "81"),
+  baseline: createHash("sha256").update("[]").digest("hex"), inputHash: "a".repeat(64), pendingId: localPending.id,
+  autosaveToken: recoveryToken });
 const ownedPending = pendingEntry({ ...localPending, token: recoveryToken });
 
 for (const [name, listEvidence] of [
@@ -299,7 +306,7 @@ for (const [name, listEvidence] of [
       const { tab, operations, checkpoint } = pendingTab(t, { listEvidence, checkpoint: retained });
       const result = await tab.smartCareFile(file);
 
-      assert.equal(result.status, "scope_denied");
+      assert.equal(result.status, retained ? "recovery_required" : "scope_denied");
       assert.equal(result.operation, "pending_list");
       assert.deepEqual(operations, []);
       assert.equal(checkpoint(), retained ?? null);
@@ -321,7 +328,7 @@ for (const [name, html, reason] of [
   ["populated", pendingEntry(localPending), /contents or version could not be confirmed/],
 ]) {
   test(`recovery reads an ${name} approved Unsaved Changes list after verifying Documents`, async t => {
-    const retained = JSON.stringify(checkpointWithPending);
+    const retained = pendingCheckpoint;
     const { tab, operations, pendingRequests, checkpoint } = pendingTab(t, {
       listEvidence: pendingListEvidence, checkpoint: retained,
       listResponse: { UnsavedChangeId: html ? Number(localPending.id) : 0, UnsavedChangeHTML: html },
@@ -331,7 +338,7 @@ for (const [name, html, reason] of [
     assert.equal(result.status, "recovery_required");
     assert.equal(result.pendingReviewId, localPending.id);
     assert.match(result.reason, reason);
-    assert.deepEqual(operations, readThroughPending);
+    assert.deepEqual(operations, recoveryReads);
     assert.equal(checkpoint(), retained);
     const [{ url, options }] = pendingRequests;
     assert.equal(url, `${tab.location.origin}/AppleseedSmartcareTrain/AjaxUnSavedChanges.aspx?FunctionName=GetUnsavedChangesList`);
@@ -368,7 +375,7 @@ for (const [name, overrides] of [
     assert.equal(result.status, "recovery_required");
     assert.equal(result.operation, "pending_list");
     assert.match(result.reason, /authorized response scope/);
-    assert.deepEqual(operations, readThroughPending);
+    assert.deepEqual(operations, recoveryReads);
     assert.equal(checkpoint(), pendingCheckpoint);
     assert.doesNotMatch(JSON.stringify({ result, timing }), /87211|87212|87213|8901|Training draft|Other clinic/);
   });
@@ -406,7 +413,7 @@ for (const [name, overrides, denial] of [
   test(`recovery preserves the checkpoint and stops at the pending editor with ${name}`, async t => {
     const timing = [];
     const { tab, operations, pendingRequests, checkpoint } = pendingTab(t, {
-      listEvidence: pendingListEvidence, checkpoint: pendingCheckpoint,
+      listEvidence: { ...pendingListEvidence, filingReference: "Synthetic immutable reference" }, checkpoint: pendingCheckpoint,
       listResponse: { UnsavedChangeId: localPending.id, UnsavedChangeHTML: ownedPending },
       editorResponse: editor({ documentId: "0", status: "New", diagnoses: [{ icd10: "Y93.9", type: "Synthetic diagnosis" }] },
         "4101", { ClinicId: documentsApproval.clinic, ClientId: "4101", UnsavedChangeId: localPending.id,
@@ -418,7 +425,7 @@ for (const [name, overrides, denial] of [
     assert.equal(result.status, "recovery_required");
     if (denial) assert.equal(result.operation, "pending_editor");
     else assert.match(result.reason, /ordered diagnosis rows differ/);
-    assert.deepEqual(operations, [...readThroughPending, "pending editor"]);
+    assert.deepEqual(operations, [...recoveryReads, "pending editor"]);
     assert.equal(checkpoint(), pendingCheckpoint);
     const [, request] = pendingRequests;
     assert.equal(request.url, `${tab.location.origin}/AppleseedSmartcareTrain/BasePages/Documents.aspx?scId=978&isExternalURL=false`);
@@ -444,6 +451,36 @@ test("a read-authorized operator verifies ordered rows on a later Documents page
   assert.equal(record.get("requestParametersValues"), "DocumentId=731^MoreDetail=N^clientId=4101^clientName=Synthetic chart");
   assert.equal(tab.localStorage.length, 0);
 });
+
+for (const [label, changeDataset] of [
+  ["a different revision number", xml => xml.replace("<RevisionNumber>2", "<RevisionNumber>9")],
+  ["a repeated revision number", xml => xml.replace("</RevisionNumber>", "</RevisionNumber><RevisionNumber>2</RevisionNumber>")],
+  ["an incomplete dataset", () => "<DataSetDocumentMaster/>"],
+  ["a malformed XML dataset", () => "<DataSetDocumentMaster>"],
+  ["an empty dataset field", () => ""],
+]) {
+  test(`readback cannot verify rows when the saved editor supplies ${label}`, async t => {
+    const { tab, operations } = documentsTab(t, { changeDataset });
+    const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731", diagnoses: savedDraft.diagnoses });
+
+    assert.equal(result.status, "readback_failed");
+    assert.equal(result.diagnoses, undefined);
+    assert.deepEqual(operations, ["open", "page 0", "page 1", "editor"]);
+  });
+}
+
+for (const revisionDataset of ["optional", "required"]) {
+  test(`readback respects the ${revisionDataset} saved editor dataset contract`, async t => {
+    const account = documentsApproval.accounts[81];
+    const approval = { ...documentsApproval, accounts: { 81: { ...account, operationEvidence: {
+      ...account.operationEvidence, document_editor: { ...account.operationEvidence.document_editor, revisionDataset },
+    } } } };
+    const { tab } = documentsTab(t, { approval, changeDataset: () => undefined });
+    const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731", diagnoses: savedDraft.diagnoses });
+
+    assert.equal(result.status, revisionDataset === "optional" ? "verified" : "readback_failed");
+  });
+}
 
 for (const [name, operation, expectedOperation, expectedRequests, foreign] of [
   ["a wrong-chart initial list", "open", "documents_list", ["open"],
@@ -560,6 +597,10 @@ test("standalone preflight and read-only filing stop without writes or checkpoin
   assert.equal(filing.operation, "pending_editor");
   assert.equal(operations.length, 11);
   assert.equal(tab.localStorage.length, 0);
+  const panel = loadPanel(tab);
+  assert.equal(panel.querySelector("#chart-reviewed").disabled, true);
+  assert.equal(panel.querySelector('button[type="submit"]').disabled, true);
+  assert.equal(operations.length, 11);
 });
 
 test("a diagnosis string cannot add action or catalog parameters", async t => {

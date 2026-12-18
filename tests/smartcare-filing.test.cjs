@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, loadModule, legacyApproval, loadPanel, metadata, documentGrid, editor, parseDiagnosisRow } = require("./helpers/smartcare-browser.cjs");
+const { openTab, loadModule, legacyApproval, loadPanel, metadata, documentGrid, editor, parseDiagnosisRow,
+  receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor, simulatedStorage } = require("./helpers/smartcare-browser.cjs");
 
 const clientId = "14824";
 const documentId = "91001";
@@ -29,14 +30,11 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, beforeRequest = 
   const saved = structuredClone(documents);
   const storage = new Map();
   const heldLocks = new Set();
+  const filingTokens = new Map();
   const browser = openTab(t, {
     ClientID: Number(clientId), CurrentClientName: "Training Client A",
     CurrentHistoryId: 7, globalBannerTabIndex: 2, ApplicationLoggedInUserID: 51,
-    localStorage: {
-      getItem: key => storage.get(key) ?? null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    },
+    localStorage: simulatedStorage(storage),
     navigator: {
       locks: {
         async request(name, { ifAvailable }, callback) {
@@ -106,8 +104,7 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, beforeRequest = 
     }
     if (path === "Documents.aspx" && action === "new") {
       grid = [];
-      return metadata({
-        ClientId: Number(clientId),
+      return stageReceipt(legacyApproval, clientId, "51", "7", action, {
         ObjectDocumentInformation: { DocumentId: 0, Author: "Training Operator" },
         PageDataSetXml: "<DataSetDocumentMaster><Documents><AuthorId>51</AuthorId></Documents></DataSetDocumentMaster>",
       });
@@ -118,40 +115,53 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, beforeRequest = 
       assert.equal(icd10Id, String(catalog[icd10].id));
       assert.equal(snomedCode, catalog[icd10].snomed);
       grid.push({ order, icd10, type, severity });
-      return metadata({ ErrorInfo: "" }) + `<span>${icd10}</span>`;
+      return stageReceipt(legacyApproval, clientId, "51", "7", action, {
+        DocumentVersionId: "-1", ICD10Code: icd10, DiagnosisOrder: order, DiagnosisTypeText: type, SeverityText: severity,
+      });
     }
     if (path === "AjaxUnSavedChanges.aspx" && action === "Autosave") {
       assert.equal(form.get("UnsavedChangeId"), "0");
       assert.ok(grid.length);
-      pending = { documentId: "0", rows: [...grid] };
-      return JSON.stringify({ UnsavedChangeId: Number(pendingId), Error: "", DSXmlMergeError: "" });
+      const token = form.get("CustomScreenFilters").split("=")[1];
+      pending = { documentId: "0", rows: [...grid], token };
+      return JSON.stringify({ ...receiptIdentity(legacyApproval, clientId, "51", "7", "Autosave"),
+        UnsavedChangeId: Number(pendingId), DocumentId: 0, FilingAttempt: token, Error: "", DSXmlMergeError: "" });
     }
     if (path === "Documents.aspx" && action === "update") {
       assert.match(parameters, new RegExp(`^UnsavedChangeId=${pendingId}\\^documentId=0\\^`));
       assert.match(parameters, /\^checkForWarnings=1\^ActionSignOrComplete=true$/);
       assert.ok(pending);
+      const token = pending.token;
       const ordered = pending.rows.sort((a, b) => a.order - b.order);
       const valid = ordered.every((row, index) => row.order === index + 1 && row.type && row.severity !== undefined);
       const rows = ordered.map(({ icd10, type, severity }) => ({ icd10, type, severity }));
       const id = String(Number(documentId) + saved.length);
       saved.push({ documentId: id, status: "In Progress", version: "1", rows });
+      filingTokens.set(id, token);
       pending = undefined;
       event.validation = {
         ValidationInfoHTML: valid ? "" : "Invalid diagnosis rows.",
         WarningInfoHTML: "", ErrorInfo: "", ErrorHTML: "",
       };
       return metadata({
-        ClientId: Number(clientId),
+        ...receiptIdentity(legacyApproval, clientId, "51", "7", "update"),
+        UnsavedChangeId: pendingId, FilingAttempt: token, DocumentId: id, DocumentVersion: "1",
+        RequestProcessed: true, PageDataSetXml: draftRevisionXml(saved.at(-1)),
         ObjectDocumentInformation: { DocumentId: Number(id), CurrentVersionStatusName: "In Progress" },
         ...event.validation,
       });
     }
     if (path === "Documents.aspx" && action === "") {
+      if (parameters.startsWith(`UnsavedChangeId=${pendingId}^`)) {
+        return pendingEditor(pendingId, pending.rows, legacyApproval, clientId);
+      }
       const id = parameters.match(/^DocumentId=(\d+)\^/)?.[1];
       assert.match(parameters, new RegExp(`\\^clientId=${clientId}\\^`));
       const item = saved.find(row => row.documentId === id);
       assert.ok(item, `Unknown saved document ${id}`);
-      return editor({ ...item, diagnoses: item.rows }, clientId);
+      return editor({ ...item, diagnoses: item.rows }, clientId, {
+        FilingAttempt: filingTokens.get(id), FilingOperatorId: "51", PageDataSetXml: draftRevisionXml(item),
+      });
     }
     assert.fail(`Unexpected SmartCare request ${path} ${action}`);
   }
@@ -264,7 +274,7 @@ test("filing and a zero-write rerun report their own request counts and elapsed 
     assert.ok(timing.elapsedMs > 0);
     const requests = smartCare.timeline.slice(before);
     assert.equal(timing.requests.reduce((sum, request) => sum + request.count, 0), requests.length);
-    assert.equal(requests.length, expectedStatus === "filed" ? 26 : 16);
+    assert.equal(requests.length, expectedStatus === "filed" ? 27 : 11);
     assert.ok(timing.requests.every(request => request.elapsedMs >= 0));
     assert.ok(phases.includes("verify"));
     assert.ok(timing.phases.some(phase => phase.phase === "verify" && phase.elapsedMs > 0));
@@ -320,10 +330,80 @@ test("the bundled panel keeps the filing modal open until the verified result an
   assert.equal(progress.open, false);
   assert.equal(panel.activeElement, status);
   assert.match(status.textContent, /Filed.*91001/);
-  assert.match(panel.textContent, /26 HTTP requests/);
+  assert.match(panel.textContent, /27 HTTP requests/);
   assert.match(panel.textContent, /Verify saved draft/);
   assert.equal((await smartCare.read()).status, "verified");
 });
+
+test("the panel requires renewed chart and Flag Alert confirmation if the authorized context changes at launch", { timeout: 5000 }, async t => {
+  const smartCare = simulateSmartCare(t);
+  const panel = loadPanel(smartCare.browser);
+  const file = panel.querySelector('input[type="file"]');
+  const reviewed = panel.querySelector("#chart-reviewed");
+  const status = panel.querySelector("#run-status");
+  const dialog = panel.querySelector("dialog");
+  const window = file.ownerDocument.defaultView;
+  Object.defineProperty(file, "files", { value: [diagnosisFile] });
+  reviewed.checked = true;
+  dialog.showModal = () => {
+    dialog.open = true;
+    smartCare.browser.CurrentHistoryId = 8;
+  };
+  const settled = new Promise(resolve => {
+    const observer = new window.MutationObserver(() => {
+      if (status.hidden || dialog.open) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(status, { attributes: true });
+  });
+
+  file.form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settled;
+
+  assert.match(status.textContent, /Flag Alert confirmation must be renewed/);
+  assert.equal(reviewed.checked, false);
+  assert.equal(panel.querySelector('button[type="submit"]').disabled, true);
+  assert.deepEqual(smartCare.timeline, []);
+});
+
+for (const leavePanel of ["focus SmartCare", "interact with SmartCare", "leave the browser window"]) {
+  test(`the panel requires a fresh Flag Alert confirmation after the operator can ${leavePanel}`, t => {
+    const smartCare = simulateSmartCare(t);
+    const { browser, timeline } = smartCare;
+    const panel = loadPanel(browser);
+    const file = panel.querySelector('input[type="file"]');
+    const reviewed = panel.querySelector("#chart-reviewed");
+    const submit = panel.querySelector('button[type="submit"]');
+    const window = file.ownerDocument.defaultView;
+    const smartCareControl = browser.document.createElement("button");
+    browser.document.body.append(smartCareControl);
+
+    Object.defineProperty(file, "files", { value: [diagnosisFile] });
+    reviewed.focus();
+    reviewed.click();
+    assert.equal(submit.disabled, false);
+    file.focus();
+    assert.equal(reviewed.checked, true);
+
+    if (leavePanel === "focus SmartCare") smartCareControl.focus();
+    if (leavePanel === "interact with SmartCare") {
+      smartCareControl.dispatchEvent(new window.Event("pointerdown", { bubbles: true, composed: true }));
+    }
+    if (leavePanel === "leave the browser window") window.dispatchEvent(new window.Event("blur"));
+    const original = browser.ClientID;
+    browser.ClientID = "14838";
+    browser.ClientID = original;
+    reviewed.focus();
+
+    assert.equal(reviewed.checked, false);
+    assert.equal(submit.disabled, true);
+    submit.form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    assert.deepEqual(timeline, []);
+    reviewed.click();
+    assert.equal(submit.disabled, false);
+  });
+}
 
 test("an existing exact draft without attributable validation blocks filing and stays intact", async t => {
   const smartCare = simulateSmartCare(t, { documents: [{ ...storedDocument, rows: expectedRows }] });
@@ -516,7 +596,7 @@ test("switching charts after a grid write stops further writes and requires reco
   });
   const result = await smartCare.browser.smartCareFile(diagnosisFile);
   assert.equal(result.status, "recovery_required");
-  assert.equal(result.clientId, clientId);
+  assert.equal(result.clientId, undefined);
   assert.equal(result.operation, "grid_insert");
   assert.deepEqual(smartCare.writes(), ["new", "InsertCustomGrid"]);
   assert.deepEqual(await smartCare.pending(), { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
@@ -530,7 +610,7 @@ test("losing the session after SmartCare retains an autosave stops the save and 
   });
   const result = await smartCare.browser.smartCareFile(diagnosisFile);
   assert.equal(result.status, "recovery_required");
-  assert.equal(result.clientId, clientId);
+  assert.equal(result.clientId, undefined);
   assert.equal(result.operation, "autosave");
   assert.deepEqual(smartCare.writes(), ["new", "InsertCustomGrid", "InsertCustomGrid", "InsertCustomGrid", "Autosave"]);
   const pending = await smartCare.pending();
