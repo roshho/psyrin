@@ -79,3 +79,9 @@ We would be grateful if you could send your work back to us by **Thursday 17 Dec
 ## Afterwards
 
 Once we have looked at your work, we'll arrange a call to talk through your findings and your script, and to hear your ideas.
+
+## Presentation preparation
+
+Use the [slide outline and live sandbox screenshots](smartcare-presentation-notes.md#slide-outline-for-the-live-batch-demo) when preparing the walkthrough. The outline connects the batch queue, correction workflow, and API report to the assignment's filing and readback requirements.
+
+The [take-home JSON examples](../examples/smartcare/README.md) include the training inputs, simulated form variations, and invalid batch examples with their expected outcomes.

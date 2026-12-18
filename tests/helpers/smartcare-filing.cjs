@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { openTab, legacyApproval, metadata, documentGrid, editor, parseDiagnosisRow,
   receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor, simulatedStorage } = require("./smartcare-browser.cjs");
 
-const clientId = "14824";
+const defaultClientId = "14824";
 const documentId = "91001";
 const pendingId = "301";
 const origin = "https://smartcare.example";
@@ -16,14 +16,14 @@ const catalog = {
   "F41.1": { id: 70013, snomed: "191708009" },
   "Z59.00": { id: 74477, snomed: "105526001" },
 };
-const diagnosisFile = new File([JSON.stringify({ clientId, diagnoses })], "client-a.json", { type: "application/json" });
+const diagnosisFile = new File([JSON.stringify({ clientId: defaultClientId, diagnoses })], "client-a.json", { type: "application/json" });
 
 const chartContext = {
-  ClientID: Number(clientId), CurrentClientName: "Training Client A",
+  ClientID: Number(defaultClientId), CurrentClientName: "Training Client A",
   CurrentHistoryId: 7, globalBannerTabIndex: 2, ApplicationLoggedInUserID: 51,
 };
 
-function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
+function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false, clientId = defaultClientId,
   beforeRequest = () => {}, afterRequest = () => {}, rejectUpdate = () => false } = {}) {
   const timeline = [];
   const saved = structuredClone(documents);
@@ -32,6 +32,7 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
   const filingTokens = new Map();
   const browser = openTab(t, {
     ...chartContext,
+    ClientID: Number(clientId),
     localStorage: simulatedStorage(storage),
     navigator: {
       locks: {
@@ -249,4 +250,4 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, pinned = false,
   };
 }
 
-module.exports = { clientId, documentId, pendingId, diagnoses, diagnosisFile, chartContext, simulateSmartCare };
+module.exports = { clientId: defaultClientId, documentId, pendingId, diagnoses, diagnosisFile, chartContext, simulateSmartCare };

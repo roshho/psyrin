@@ -8,6 +8,30 @@ SmartCare's browser app uses private HTTP requests for catalog search, staging, 
 
 The live assignment demo runs the earlier filing runner in the training sandbox. The standalone browser build includes the Appleseed assignment scope. Other deployments require reviewed scope and operation evidence for a shared session. [Request inventory](smartcare-request-inventory.md)
 
+## Slide outline for the live batch demo
+
+### 1. From one JSON file to the right charts
+
+Show a two-client batch and open the first matching chart. The operator reviews the chart and any Flag Alert or Unsaved Changes before each filing. The runner processes one client at a time and verifies the saved unsigned draft in SmartCare. [Batch JSON and launcher steps](../README.md#file-a-list-of-clients)
+
+### 2. Active queue and filing history in the same batch
+
+Use the live screenshot below. Point out client `14840` in the active queue with the yellow `F99.99` catalog error, then client `14824` in **Batch filing history** as **Already filed**. Both rows belong to `live-auto-archive-retest.json`. Verified results move automatically. Failed requests stay available for correction. **Show archived requests** on the matching chart reveals the original input, amendments, and individual attempts.
+
+![Live SmartCare shows client 14840 failed in the active batch and client 14824 already filed in Batch filing history](images/smartcare/live-batch-active-and-history.png)
+
+### 3. Correct the input and show the actual draft
+
+The assignment's original D input included `F99.99`. SmartCare returned no exact catalog match, and the initial run left D's Documents list empty. In a separate live correction, removing that one code and uploading the amended JSON created unsigned document `346642`. Caption the screenshot **After correcting D's input**. The screenshot records the correction before automatic archiving was added. [Live correction findings](smartcare-exploration.md#live-batch-retry-and-corrected-input)
+
+![Live SmartCare shows corrected client 14840 filing as document 346642 In Progress, using the first amendment](images/smartcare/live-batch-corrected-filing.png)
+
+### 4. Report outcomes and show the independent check
+
+Use the A–D results below. For the three-row filings, compare the client ID, document ID, **In Progress** status, and ordered rows from the saved editor against the expected input. Verify that the all-date Diagnosis Document list contains one unsigned draft per chart. Show that A's identical rerun kept the same document ID and that D's original invalid input stopped before a draft was opened. [A–D evidence](#evidence-to-mention-if-asked)
+
+Show the batch result returned by `await window.getSmartCareBatchResults()` or **Download results JSON**. Before correcting D, its status was `catalog_no_match` with `nextAction: "correct_input"`. After correction, the current status was `filed`, with document `346642`, while `lastFailure` and `attempts` preserved the original error. Keep the live evidence separate from the local regression matrix, which exercised all 12 supported type and severity combinations across the simulated batch. [Batch results API](../README.md#read-batch-results-from-the-launcher) · [Simulation test](../tests/smartcare-filing-queue.test.cjs)
+
 ## Live SmartCare sandbox demo
 
 The queue recording begins with a live Chrome capture from scratch chart `14815`. The queue shows **Already filed** for `346641` and **In Progress** as its last observed state. The read-only check matched both ordered rows, version `1`, the Diagnosis Documents list, and the Unsaved Changes list before and after. [Play the filing queue recording](images/smartcare/filing-queue-demo.mp4)
@@ -22,7 +46,7 @@ The live checked refile reached autosave on draft `346641` and stopped at **Reco
 
 ## Filing queue in the correction simulator
 
-Use the simulated chapter of the queue recording to show filing, same-ID **Retry**, and a checked correction on document `91001`. The simulator then changes the saved rows at the same version. A second amendment reports **Conflict with filed JSON** and the clinician’s rows remain visible in **Review simulated Documents**. Open **Filing history** to compare the original, verified correction, and blocked amendment. End with **Clear** and **Show archived requests**. [Play the queue recording](images/smartcare/filing-queue-demo.mp4) · [Run the correction simulator](../README.md#run-the-local-simulation)
+Use the simulated chapter of the queue recording to show filing, same-ID **Retry**, and a checked correction on document `91001`. The simulator then changes the saved rows at the same version. A second amendment reports **Conflict with filed JSON** and the clinician’s rows remain visible in **Review simulated Documents**. Open **Filing history** to compare the original, verified correction, and blocked amendment. The recording shows **Clear** moving a request to history. The current launcher uses **Archive request** for that action and moves verified results automatically. [Play the queue recording](images/smartcare/filing-queue-demo.mp4) · [Run the correction simulator](../README.md#run-the-local-simulation)
 
 The standalone bookmark workflow also has a [live training recording](images/smartcare/live-smartcare.mp4).
 
@@ -32,6 +56,7 @@ The standalone bookmark workflow also has a [live training recording](images/sma
 | --- | --- | --- |
 | Panel | The launcher opens the panel in a signed-in training chart. The person chooses the sample JSON, confirms the chart review, and clicks **File unsigned draft**. | The panel shows progress, then the verified document ID and timings. |
 | TypeScript API | A browser integration that already has the diagnosis object calls `fileDiagnosisDraft(input)` in the signed-in SmartCare tab. | The caller receives a structured result with the status and any verified ID or review information. It can subscribe to progress and timings through `onTiming`. |
+| Launcher batch report | The operator imports a list and reviews each matching chart before submitting. The caller uses `getSmartCareBatchResults()` in the launcher tab. | Each case has a current status, next action, and attempt history. The same report can be downloaded from either batch view. |
 
 The panel reads the JSON file locally and sends the filing requests from the signed-in training tab. The current API starts with the parsed object and uses the reviewed integration policy. The API caller is responsible for the chart and Flag Alert review that the panel asks the operator to confirm. [Run the live demo](../README.md#run-the-live-sandbox-demo) · [Call the API](../README.md#call-filing-from-typescript)
 
@@ -85,10 +110,12 @@ The live retry benchmark used the already-filed scratch draft. The fresh-filing 
 
 | Training case | Observed outcome |
 | --- | --- |
-| A | Filed and verified one unsigned draft. Repeating the same input returned the same ID. |
-| B | The chart already had a diagnosis and a long Documents history. The runner removed the temporary copy from the new draft, filed the requested rows, and preserved the chart diagnosis. |
-| C | The operator reviewed the Flag Alert. The runner filed a separate unsigned draft and preserved the existing signed document. |
-| D | The catalog returned no exact mapping for `F99.99`. The run stopped before opening a draft. |
+| A `14824` | Filed and verified unsigned draft `346639`. Repeating the same input verified the same ID without creating another draft. |
+| B `14838` | Filed and verified unsigned draft `346620` with the requested rows. The chart's existing diagnosis was preserved. |
+| C `14873` | The operator reviewed the Flag Alert. The runner verified unsigned draft `346621`, and existing document `611` remained **Signed**. |
+| D `14840` | The original input stopped before creating a draft because `F99.99` had no exact catalog match. The corrected input later filed unsigned draft `346642` with the three valid rows. |
+
+A fresh read-only check of all four training charts matched the client and document IDs above. Each chart listed exactly one Diagnosis Document in **In Progress**, version `1`. Each saved editor returned `F33.1` Primary with Medium severity, `F41.1` Additional with blank severity, then `Z59.00` Provisional with blank severity, in that order. Client C's existing document `611` still listed **Signed**. Signing stays with the clinician. [Assignment requirements](instructions.md#requirements) · [Training findings](smartcare-exploration.md#live-batch-retry-and-corrected-input)
 
 Other training trials reproduced lost autosave and save responses, same-version overwrites, and restoration on the same draft after a rejected correction. Local regression tests simulate the full filing flow, malformed responses, interrupted runs, and the shipped policy's zero-request denials. [Assignment and recovery evidence](smartcare-exploration.md) · [Request-scope tests](../tests/smartcare-scope.test.cjs)
 

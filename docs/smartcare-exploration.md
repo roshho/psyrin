@@ -36,6 +36,19 @@ No clients were created. The attempt to register a separate synthetic client sav
 
 **Verified in training during the recorded reset.** SmartCare’s **Select Action → Delete** removed only demo draft `346640`. The runner recognized the restored starting state and filed new draft `346641`. Independent readback confirmed version `1`, both requested rows, and **In Progress** status. An identical rerun returned **Already filed** with `346641`. The original scratch drafts and pending item `237` remained present.
 
+### Live batch retry and corrected input
+
+**Verified in training.** With client `14824` open, the native Unsaved Changes link for item `237` supplied `14815` as the item owner and `14824` as the current navigation chart. The launcher now uses the owner to scope pending work and accepts the open chart as the navigation context. The same item remained in Unsaved Changes throughout the retest.
+
+| Client | Live batch result |
+| --- | --- |
+| `14824` | **Already filed**, document `346639` verified In Progress. |
+| `14838` | **Already filed**, document `346620` verified In Progress. |
+| `14873` | **Already filed**, document `346621` verified In Progress after reviewing its Flag Alert. |
+| `14840` | **Failed** for `F99.99` with an empty Documents list. Dismiss hid the explanation and kept the failure status. After the operator removed the unmatched code in corrected JSON, the same queue entry reported **Filed**. Fresh readback verified document `346642` In Progress with the three requested rows. |
+
+The batch API reported `catalog_no_match` and `correct_input` before the amendment and `filed` with input version `2` afterward. The downloaded JSON matched the batch API response. Filing history retained the failed original and the verified amendment.
+
 ## Performance after reusing the Documents list
 
 | Measurement | Before | After |
@@ -81,6 +94,12 @@ An outcome comparison in Chrome covered fresh filing, identical retries, invalid
 The live fault harness admitted the three known starting drafts on scratch client `14815` and filtered its pre-existing pending item `237` only while staging a disposable test. Corrected retries and cleanup used unfiltered reads. SmartCare returned HTTP 200 after one delete attempt while the draft remained listed. Deleting it from a freshly authenticated profile worked. Final readback confirmed exactly the three starting drafts and item `237`. The test checkpoint was then removed.
 
 **Verified in training.** Direct HTTP edits to disposable draft `346636` kept the same document ID. SmartCare saved an empty draft before returning a validation error. Reinstating the original ordered rows restored the same In Progress draft. A second trial injected a validation rejection after SmartCare processed the correction through the earlier filing runner. The runner restored the prior rows on `346636`, returned `filing_failed`, and independently verified the restored rows. SmartCare can return a pending overlay even when the editor request specifies a saved document ID. The current runner distinguishes the two using the response metadata. Fresh reads after cleanup confirmed the three original scratch drafts and their existing pending item `237`.
+
+### Live checked refile
+
+**Verified in training.** Before the refile, scratch client `14815` had diagnosis document `346641` **In Progress** with `F33.1` Primary at **Low** severity and `F41.1` Additional. Checked Refile staged the proposed change to **Medium** as Unsaved Changes item `261`. When the runner requested the saved editor to recheck its revision, SmartCare returned the pending editor. The runner stopped before sending an update and reported **Recovery required**. An explicit read verified the pending item's ownership and exact ordered rows. [Live refile recording](images/smartcare/live-refile-recovery.mp4)
+
+A separate cleanup discarded only item `261`. Fresh SmartCare reads confirmed the same Documents list, the original rows on `346641` at version `1`, and the continued presence of pending item `237` for draft `346634`. The launcher still reported **Recovery required** on Retry because it retained the interrupted amendment checkpoint.
 
 ## Next steps
 

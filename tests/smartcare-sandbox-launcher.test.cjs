@@ -34,7 +34,10 @@ test("the sandbox launcher enables the filing queue when the training chart beco
     chart() {
       if (dom.window.ClientID) return { clientId: String(dom.window.ClientID), key: "test-chart" };
     },
-    async request() { return []; },
+    async request({ action }) {
+      assert.equal(action, "list");
+      return { entries: [], batches: [] };
+    },
   };
   vm.runInContext(await sandboxPanelSource(), dom.getInternalVMContext());
 

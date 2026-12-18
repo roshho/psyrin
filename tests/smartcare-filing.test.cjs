@@ -67,11 +67,15 @@ test("the browser module files diagnosis objects and returns results without ope
 
   assert.equal((await fileDiagnosisDraft(undefined)).status, "invalid_input");
   assert.equal((await fileDiagnosisDraft({ clientId, diagnoses: Array(1) })).status, "invalid_input");
-  assert.equal((await fileDiagnosisDraft({ clientId: "14825", diagnoses })).status, "wrong_client");
+  const currentClient = { clientId, diagnoses };
+  const otherClient = { clientId: "14838", diagnoses: [{ icd10: "F41.1", type: "Primary", severity: "High" }] };
+  assert.equal((await fileDiagnosisDraft([currentClient, otherClient])).status, "invalid_input");
   assert.deepEqual(smartCare.timeline, []);
 
-  const first = await fileDiagnosisDraft({ clientId, diagnoses });
+  const [first, second] = await Promise.all([fileDiagnosisDraft(currentClient), fileDiagnosisDraft(otherClient)]);
   assert.deepEqual(first, { status: "filed", clientId, documentId });
+  assert.equal(second.status, "wrong_client");
+  assert.equal(smartCare.writes().filter(action => action === "update").length, 1);
   assert.deepEqual((await smartCare.read()).diagnoses, expectedRows);
   const repeatStart = smartCare.timeline.length;
   assert.deepEqual(await fileDiagnosisDraft({ clientId, diagnoses }), { status: "already_filed", clientId, documentId });

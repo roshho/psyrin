@@ -98,25 +98,32 @@ async function attachFilingQueue(tab, events, sessionId, application, queue, pan
     try {
       if (action === "finish") {
         if (attempts.get(message.attemptId) !== context || !await evaluate(`${connection}?.onPage()`, context)) return;
-        queue.finish(message.attemptId, message.result);
+        value = queue.finish(message.attemptId, message.result);
         attempts.delete(message.attemptId);
       } else {
         const chart = await evaluate(`${connection}?.chart()`, context);
         if (!chart || chart.key !== message.chartKey) {
           error = "The SmartCare chart or operator changed. Review the current chart.";
-        } else if (action === "list") {
+        } else if (action === "list" || action === "batchResults") {
           const liveContexts = new Set(contexts.values());
-          value = queue.list(chart).map(entry => ({
-            ...entry,
-            attempts: entry.attempts.map(attempt => {
-              const originalContext = attempts.get(attempt.id);
-              if (attempt.result || !originalContext || liveContexts.has(originalContext)) return attempt;
-              // Show recovery while the durable unfinished attempt still blocks this chart.
-              return { ...attempt, interruption: "The original SmartCare page is gone. Restart the launcher, then review Documents and Unsaved Changes before retrying." };
-            }),
-          }));
+          const interruptionFor = attempt => {
+            const originalContext = attempts.get(attempt.id);
+            if (!attempt.result && originalContext && !liveContexts.has(originalContext)) {
+              return "The original SmartCare page is gone. Restart the launcher, then review Documents and Unsaved Changes before retrying.";
+            }
+          };
+          const batches = queue.listBatches(chart, interruptionFor);
+          value = action === "batchResults" ? batches : {
+            entries: queue.list(chart).map(entry => ({
+              ...entry,
+              attempts: entry.attempts.map(attempt => ({ ...attempt, interruption: interruptionFor(attempt) })),
+            })),
+            batches,
+          };
         } else if (action === "add") {
           value = queue.add(chart, message.source, message.json, message.diagnoses);
+        } else if (action === "addBatch") {
+          value = queue.addBatch(chart, message.source, message.clients);
         } else if (action === "begin") {
           value = queue.begin(chart, message.entryId, message.filingAction, message.inputVersion, message.amendment);
           error = value.error;
@@ -124,6 +131,8 @@ async function attachFilingQueue(tab, events, sessionId, application, queue, pan
         } else if (action === "archive") {
           value = queue.archive(chart, message.entryId);
           error = value.error;
+        } else if (action === "archiveBatch") {
+          error = queue.archiveBatch(chart, message.batchId).error;
         }
       }
     } catch {

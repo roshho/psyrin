@@ -61,7 +61,7 @@ The standalone [bookmark launcher](../README.md#file-in-the-live-training-sandbo
 
 1. On a verified queue entry, choose **Refile corrected JSON**. Review the new ordered rows and the target document ID. Confirm chart review and click **Confirm refile**. A successful refile updates the same **In Progress** document and adds the amendment to **Filing history**.
 2. When the panel reports **Conflict with filed JSON**, compare the current document and any **Unsaved Changes** with the last verified input. **Filing history** shows that input and the blocked amendment with their separate outcomes.
-3. Click **Clear** when you finish reviewing the entry. Select **Show archived requests** to reopen its history. Clear acts on the local queue and preserves the SmartCare document and filing checkpoint.
+3. Verified requests move to history automatically. Select **Show archived requests** on the matching chart to reopen the JSON and attempt history. A failed request stays active for review and can be moved manually with **Archive request**. **Batch filing history** shows the archived clients and offers the batch report. Select **×** beside a batch to archive the remaining requests once each has an outcome. Archiving preserves the SmartCare documents and browser filing checkpoints.
 
 The simulated Chrome chapter shows all three inputs on document `91001`. A checked refile succeeds on the original unsigned draft. A later simulated clinician edit changes the saved rows under the same version. A second amendment stops with **Conflict with filed JSON**, and **Review simulated Documents** still shows the clinician’s rows. The recording ends by reopening the archived request. [Watch the correction and archive sequence](images/smartcare/filing-queue-demo.mp4)
 
