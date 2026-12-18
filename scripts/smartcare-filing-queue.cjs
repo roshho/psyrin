@@ -76,12 +76,14 @@ function createFilingQueue(profile, environment, application) {
   }
 
   function summary(entry) {
-    const { id, scope, inputs, attempts } = entry;
-    return {
-      id, clientId: scope.clientId,
-      inputs: inputs.map(({ version, source, diagnoses }) => ({ version, source, diagnoses })),
-      attempts,
-    };
+    const { id, scope, archivedAt, inputs, attempts } = entry;
+    return { id, clientId: scope.clientId, archivedAt, inputs, attempts };
+  }
+
+  function storedInput(chart, version, { source, json, diagnoses }) {
+    if (typeof source !== "string" || typeof json !== "string" || !Array.isArray(diagnoses) ||
+        JSON.parse(json)?.clientId !== chart.clientId) throw new Error("The JSON must match the open chart.");
+    return { version, source, json, diagnoses };
   }
 
   // Recover interrupted entries as soon as the launcher has the Chrome profile.
@@ -95,28 +97,58 @@ function createFilingQueue(profile, environment, application) {
     },
     add(chart, source, json, diagnoses) {
       load();
-      if (typeof source !== "string" || typeof json !== "string" || !Array.isArray(diagnoses) ||
-          JSON.parse(json)?.clientId !== chart.clientId) throw new Error("The JSON must match the open chart.");
       const entry = {
         id: randomUUID(), scope: scopeFor(chart),
-        inputs: [{ version: 1, source, json, diagnoses }],
+        inputs: [storedInput(chart, 1, { source, json, diagnoses })],
         attempts: [],
       };
       save([...entries, entry]);
       return summary(entry);
     },
-    begin(chart, id) {
+    begin(chart, id, action, version, amendment) {
       load();
       const scope = scopeFor(chart);
       const entry = entries.find(item => item.id === id && inScope(item, scope));
-      if (!entry || entry.attempts.length) return { error: "Select a queued request and review the chart before filing." };
+      if (!entry || entry.archivedAt || (action === "file" ? entry.attempts.length :
+        !["retry", "refile"].includes(action) || !entry.attempts.length)) {
+        return { error: "Select an active request and review the chart before filing." };
+      }
       if (entries.some(item => onChart(item, scope) && item.attempts.some(attempt => !attempt.result))) {
         return { error: "A filing is already in progress for this chart." };
       }
-      const input = entry.inputs[0];
+      const verified = entry.attempts.findLast(({ result }) =>
+        result?.status === "filed" || result?.status === "already_filed");
+      const target = verified && {
+        documentId: verified.result.documentId,
+        checkpoint: verified.result.queueCheckpoint,
+        diagnoses: entry.inputs.find(item => item.version === verified.inputVersion).diagnoses,
+      };
+      let inputs = entry.inputs;
+      let input;
+      if (action === "refile") {
+        if (!target || verified.id !== amendment?.targetAttemptId) {
+          return { error: "The verified filing changed. Review the intended document before refiling." };
+        }
+        input = storedInput(chart, inputs.at(-1).version + 1, amendment);
+        inputs = [...inputs, input];
+      } else {
+        input = inputs.find(item => item.version === version);
+        if (!input) return { error: "Select a stored diagnosis input." };
+      }
       const attempt = { id: randomUUID(), inputVersion: input.version, startedAt: new Date().toISOString() };
-      replace({ ...entry, attempts: [...entry.attempts, attempt] });
-      return { attempt, json: input.json };
+      const started = { ...entry, inputs, attempts: [...entry.attempts, attempt] };
+      replace(started);
+      return { attempt, entry: summary(started), json: input.json, target };
+    },
+    archive(chart, id) {
+      load();
+      const entry = entries.find(item => item.id === id && inScope(item, scopeFor(chart)));
+      if (!entry || entry.archivedAt || entry.attempts.some(attempt => !attempt.result)) {
+        return { error: "Select an active request with no filing in progress." };
+      }
+      const archived = { ...entry, archivedAt: new Date().toISOString() };
+      replace(archived);
+      return summary(archived);
     },
     finish(attemptId, result) {
       const entry = entries.find(item => item.attempts.some(attempt => attempt.id === attemptId && !attempt.result));

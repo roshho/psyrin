@@ -56,7 +56,7 @@ test("the sandbox launcher enables the filing queue when the training chart beco
   assert.equal(shadowRoot.querySelector('button[type="submit"]').disabled, true);
 });
 
-test("the pinned runner checks the scratch baseline and blocks queue-initiated corrections", async t => {
+test("the pinned runner checks the scratch baseline and blocks correction through ordinary queue filing", async t => {
   const source = await sandboxPanelSource();
   const documents = ["346567", "346580", "346634"].map(documentId => ({ documentId, status: "In Progress", version: "1" }));
   const diagnoses = [{ icd10: "F33.1", type: "Primary", severity: "Low" }, { icd10: "F41.1", type: "Additional" }];

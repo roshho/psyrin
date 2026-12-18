@@ -13,7 +13,10 @@ npm run demo
 
 1. Sign in to SmartCare in the launcher window, open scratch client `14815` or the assigned training chart, and review any Flag Alert.
 2. Click **Use sample JSON** in the panel or select your own diagnosis file to add it to the filing queue. Select the entry, confirm the chart review, and click **File unsigned draft**.
-3. After the panel reports **Filed**, reopen the reported document in SmartCare’s **Documents** list and check that it is **In Progress**. An identical submission verifies the same draft and reports **Already filed**.
+3. After the panel reports **Filed**, reopen the reported document in SmartCare’s **Documents** list and check that it is **In Progress**. Confirm chart review again and use **Retry** on the selected entry to verify the same draft.
+4. To update a verified filing-owned draft, choose **Refile corrected JSON** and review the ordered rows and target document. Confirm chart review and click **Confirm refile**. Review **Documents** and **Unsaved Changes** if the filing reports a conflict or requires recovery.
+
+**Filing history** keeps the original JSON and each submitted amendment with their outcomes. **Clear** archives a request locally. Select **Show archived requests** to review it later.
 
 The launcher builds the earlier assignment runner from a pinned commit and loads it in the signed-in training tab. In-tab HTTP requests use SmartCare’s browser-managed session and current chart. The demo keeps its own Chrome profile so a retry can recover its filing checkpoint. Set `CHROME_PATH` if Chrome is installed at a custom location. The scratch sample uses `F33.1` Primary with Low severity and `F41.1` Additional. [Live verification](docs/smartcare-exploration.md#live-launcher-verification)
 
@@ -28,6 +31,15 @@ In the same launcher profile, click **Use sample JSON**, confirm the chart, and 
 ## Run the local simulation
 
 `npm run demo:local` opens the local simulation. It keeps the sample chart and drafts in memory and sends zero requests to SmartCare. The [19-second recording](docs/images/smartcare/filing-panel-demo.mp4) shows the simulated workflow.
+
+Run `npm run demo:local -- --simulate-corrections` to exercise the pinned sandbox runner against the same local fixture in Chrome.
+
+1. Click **Use sample JSON**, confirm chart review, and file the unsigned draft. Confirm chart review again and click **Retry** to see **Already filed** for the same document.
+2. Click **Use corrected sample JSON**. Review the ordered rows and document ID, confirm chart review, and click **Confirm refile**. Click **Review simulated Documents** to see the corrected rows and the same **In Progress** document.
+3. Click **Save simulated clinician edit** to change the saved rows at the same document version. Try the corrected sample again. The panel reports **Conflict with filed JSON**. Click **Review simulated Documents** to confirm the clinician's rows remain saved.
+4. Open **Filing history** to compare the original, verified correction, and blocked amendment. Click **Clear** and select **Show archived requests** to see the retained history.
+
+The correction simulation has its own Chrome profile and queue. Restarting it resets the simulated chart and browser filing checkpoints, and retains its local queue history.
 
 ## Build and test locally
 

@@ -109,9 +109,12 @@ async function attachFilingQueue(tab, events, sessionId, application, queue, pan
         } else if (action === "add") {
           value = queue.add(chart, message.source, message.json, message.diagnoses);
         } else if (action === "begin") {
-          value = queue.begin(chart, message.entryId);
+          value = queue.begin(chart, message.entryId, message.filingAction, message.inputVersion, message.amendment);
           error = value.error;
           if (value.attempt) attempts.set(value.attempt.id, context);
+        } else if (action === "archive") {
+          value = queue.archive(chart, message.entryId);
+          error = value.error;
         }
       }
     } catch {

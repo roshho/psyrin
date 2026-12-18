@@ -3,12 +3,17 @@ declare const launcherQueue: SmartCarePanelQueue | undefined;
 declare const sandboxQueuePanel: boolean | undefined;
 
 type SmartCareQueueChart = { clientId: string; key: string };
-type SmartCareQueueAttempt = { id: string; inputVersion: number; result?: SmartCareFilingResult };
+type SmartCareQueueResult = SmartCareFilingResult & SmartCareQueueEvidence;
+type SmartCareQueueAttempt = { id: string; inputVersion: number; result?: SmartCareQueueResult };
 type SmartCareQueueEntry = {
   id: string;
   clientId: string;
-  inputs: { version: number; source: string; diagnoses: SmartCareFilingInput["diagnoses"] }[];
+  archivedAt?: string;
+  inputs: { version: number; source: string; json: string; diagnoses: SmartCareFilingInput["diagnoses"] }[];
   attempts: SmartCareQueueAttempt[];
+};
+type SmartCareAmendmentInput = Pick<SmartCareQueueEntry["inputs"][number], "source" | "json" | "diagnoses"> & {
+  targetAttemptId: string;
 };
 type SmartCarePanelQueue = {
   chart(): SmartCareQueueChart | undefined;
@@ -16,8 +21,12 @@ type SmartCarePanelQueue = {
   request(command: {
     action: "add"; chartKey: string; source: string; json: string; diagnoses: SmartCareFilingInput["diagnoses"];
   }): Promise<SmartCareQueueEntry>;
-  request(command: { action: "begin"; chartKey: string; entryId: string }): Promise<{ attempt: SmartCareQueueAttempt; json: string }>;
-  request(command: { action: "finish"; attemptId: string; result: SmartCareFilingResult }): Promise<void>;
+  request(command: {
+    action: "begin"; chartKey: string; entryId: string; filingAction: "file" | "retry" | "refile"; inputVersion: number;
+    amendment?: SmartCareAmendmentInput;
+  }): Promise<{ attempt: SmartCareQueueAttempt; entry: SmartCareQueueEntry; json: string; target?: SmartCareQueueTarget }>;
+  request(command: { action: "archive"; chartKey: string; entryId: string }): Promise<SmartCareQueueEntry>;
+  request(command: { action: "finish"; attemptId: string; result: SmartCareQueueResult }): Promise<void>;
 };
 
 (() => {
@@ -78,9 +87,12 @@ type SmartCarePanelQueue = {
         #filing-queue { display: grid; gap: 6px; }
         #queue-entry { display: block; width: 100%; font: inherit; }
         #queue-status { font-weight: 650; }
-        #queue-diagnoses { margin: 2px 0; padding-left: 22px; }
-        #queue-diagnoses li { display: list-item; }
+        #queue-diagnoses, #queue-amendment-rows { margin: 2px 0; padding-left: 22px; }
+        #queue-diagnoses li, #queue-amendment-rows li { display: list-item; }
+        #queue-refile-confirmation { padding: 10px; background: #edf4f7; border-radius: 8px; }
         #queue-message { color: #704407; }
+        #queue-actions { display: flex; gap: 8px; }
+        #queue-history pre { white-space: pre-wrap; overflow-wrap: anywhere; }
         dialog {
           width: min(440px, calc(100vw - 32px)); padding: 24px;
           border: 1px solid #c8d6de; border-radius: 14px; background: #fff; color: inherit;
@@ -109,10 +121,21 @@ type SmartCarePanelQueue = {
           <div id="filing-queue" hidden>
             <label>Filing queue <select id="queue-entry"></select></label>
             <p id="queue-status" role="status"></p>
+            <label id="queue-input-label" hidden>Diagnosis input <select id="queue-input"></select></label>
             <ol id="queue-diagnoses" aria-label="Requested diagnoses"></ol>
             <p id="queue-document-state"></p>
             <p id="queue-evidence"></p>
             <p id="queue-reason"></p>
+            <details id="queue-history" hidden><summary>Filing history</summary><div></div></details>
+            <div id="queue-actions"><button id="queue-clear" type="button">Clear</button></div>
+            <label class="check"><input id="queue-archive" type="checkbox"> Show archived requests</label>
+            <label id="queue-amendment-label" hidden>Refile corrected JSON <input id="queue-amendment-file" type="file" accept=".json,application/json" disabled></label>
+            <div id="queue-refile-confirmation" hidden>
+              <p id="queue-amendment-target"></p>
+              <ol id="queue-amendment-rows" aria-label="Corrected diagnoses"></ol>
+              <button id="queue-refile-confirm" type="button">Confirm refile</button>
+              <button id="queue-refile-cancel" type="button">Cancel</button>
+            </div>
             <p id="queue-message" role="status"></p>
           </div>
           <label class="check"><input id="chart-reviewed" type="checkbox" required>
@@ -173,11 +196,24 @@ type SmartCarePanelQueue = {
     const queuePanel = panel.querySelector<HTMLElement>("#filing-queue")!;
     const queueEntry = panel.querySelector<HTMLSelectElement>("#queue-entry")!;
     const queueStatus = panel.querySelector<HTMLElement>("#queue-status")!;
+    const queueInput = panel.querySelector<HTMLSelectElement>("#queue-input")!;
+    const queueInputLabel = panel.querySelector<HTMLElement>("#queue-input-label")!;
     const queueDiagnoses = panel.querySelector<HTMLOListElement>("#queue-diagnoses")!;
     const queueDocumentState = panel.querySelector<HTMLElement>("#queue-document-state")!;
     const queueEvidence = panel.querySelector<HTMLElement>("#queue-evidence")!;
     const queueReason = panel.querySelector<HTMLElement>("#queue-reason")!;
     const queueMessage = panel.querySelector<HTMLElement>("#queue-message")!;
+    const queueClear = panel.querySelector<HTMLButtonElement>("#queue-clear")!;
+    const queueArchive = panel.querySelector<HTMLInputElement>("#queue-archive")!;
+    const queueHistory = panel.querySelector<HTMLDetailsElement>("#queue-history")!;
+    const historyContents = queueHistory.querySelector("div")!;
+    const amendmentFile = panel.querySelector<HTMLInputElement>("#queue-amendment-file")!;
+    const amendmentLabel = panel.querySelector<HTMLElement>("#queue-amendment-label")!;
+    const refileConfirmation = panel.querySelector<HTMLElement>("#queue-refile-confirmation")!;
+    const amendmentTarget = panel.querySelector<HTMLElement>("#queue-amendment-target")!;
+    const amendmentRows = panel.querySelector<HTMLOListElement>("#queue-amendment-rows")!;
+    const confirmRefile = panel.querySelector<HTMLButtonElement>("#queue-refile-confirm")!;
+    const cancelRefile = panel.querySelector<HTMLButtonElement>("#queue-refile-cancel")!;
 
     let running = false;
     let chartKey = "";
@@ -186,8 +222,9 @@ type SmartCarePanelQueue = {
     let queueChartKey = "";
     let entries: SmartCareQueueEntry[] = [];
     let loadingQueue = false;
-    let addingInput = false;
+    let updatingQueue = false;
     let queueGeneration = 0;
+    let proposedAmendment: SmartCareAmendmentInput | undefined;
     if (queue) {
       file.required = false;
       queuePanel.hidden = false;
@@ -199,7 +236,7 @@ type SmartCarePanelQueue = {
     }
 
     function renderQueue(selected = queueEntry.value) {
-      const options = entries.map(entry => {
+      const options = entries.filter(entry => Boolean(entry.archivedAt) === queueArchive.checked).map(entry => {
         const option = document.createElement("option");
         option.value = entry.id;
         option.textContent = `Client ${entry.clientId} · ${entry.inputs[0].source} · ${attemptLabel(entry.attempts.at(-1))}`;
@@ -207,29 +244,70 @@ type SmartCarePanelQueue = {
       });
       if (!options.length) {
         const option = document.createElement("option");
-        option.textContent = loadingQueue ? "Loading…" : "No queued requests";
+        option.textContent = loadingQueue ? "Loading…" : queueArchive.checked ? "No archived requests" : "No queued requests";
         options.push(option);
       }
       queueEntry.replaceChildren(...options);
-      if (entries.some(entry => entry.id === selected)) queueEntry.value = selected;
+      if (options.some(option => option.value === selected)) queueEntry.value = selected;
       renderSelection();
     }
 
     function renderSelection() {
+      resetAmendment();
       const entry = selectedEntry();
       const attempt = entry?.attempts.at(-1);
-      const input = entry?.inputs.find(input => input.version === (attempt?.inputVersion ?? 1));
+      const inputVersion = attempt?.inputVersion ?? 1;
+      queueInput.replaceChildren(...(entry?.inputs ?? []).map(input => {
+        const option = document.createElement("option");
+        option.value = String(input.version);
+        option.textContent = inputTitle(input);
+        return option;
+      }));
+      queueInput.value = String(inputVersion);
+      queueInputLabel.hidden = (entry?.inputs.length ?? 0) < 2;
+      renderDiagnoses();
       const result = attempt?.result;
       queueStatus.textContent = entry ? attemptLabel(attempt) : "";
-      queueDiagnoses.replaceChildren(...(input?.diagnoses ?? []).map(row => {
-        const item = document.createElement("li");
-        item.textContent = [row.icd10, row.type, row.severity].filter(Boolean).join(" · ");
-        return item;
-      }));
       const evidence = result && filingEvidence(result);
-      queueDocumentState.textContent = evidence?.state ? `SmartCare document state · ${evidence.state}` : "";
-      queueEvidence.textContent = evidence?.records ?? "";
+      const observed = entry?.attempts.flatMap(attempt => {
+        const evidence = attempt.result && filingEvidence(attempt.result);
+        return evidence?.state ? [evidence.state] : [];
+      }).at(-1);
+      queueDocumentState.textContent = observed ? `Last observed SmartCare document state · ${observed}` : "";
+      const verified = entry && lastVerified(entry);
+      const priorRecord = verified && !evidence?.documentIds
+        ? `Previously verified document ${verified.result.documentId}` : "";
+      queueEvidence.textContent = [evidence?.records, priorRecord].filter(Boolean).join(" · ");
       queueReason.textContent = evidence?.reason ?? "";
+      queueHistory.hidden = !entry;
+      historyContents.replaceChildren(...(entry?.inputs ?? []).map(input => {
+        const details = document.createElement("details");
+        const title = document.createElement("summary");
+        const json = document.createElement("pre");
+        title.textContent = inputTitle(input);
+        json.textContent = input.json;
+        const outcomes = entry!.attempts.filter(attempt => attempt.inputVersion === input.version).map(attempt => {
+          const outcome = document.createElement("p");
+          const evidence = attempt.result && filingEvidence(attempt.result);
+          outcome.textContent = [attemptLabel(attempt), evidence?.records, evidence?.state, evidence?.reason].filter(Boolean).join(" · ");
+          return outcome;
+        });
+        details.append(title, json, ...outcomes);
+        return details;
+      }));
+    }
+
+    function renderDiagnoses() {
+      const input = selectedEntry()?.inputs.find(input => String(input.version) === queueInput.value);
+      fillDiagnoses(queueDiagnoses, input?.diagnoses ?? []);
+    }
+
+    function resetAmendment() {
+      proposedAmendment = undefined;
+      amendmentFile.value = "";
+      amendmentRows.replaceChildren();
+      amendmentTarget.textContent = "";
+      refileConfirmation.hidden = true;
     }
 
     async function refreshQueue(key: string, generation: number) {
@@ -287,6 +365,7 @@ type SmartCarePanelQueue = {
         invalidateConfirmation();
         queueChartKey = nextQueueKey;
         entries = [];
+        queueArchive.checked = false;
         queueMessage.textContent = "";
         status.hidden = timingPanel.hidden = requestTiming.hidden = checkpointChanges.hidden = true;
         if (progress.open) progress.close();
@@ -302,19 +381,37 @@ type SmartCarePanelQueue = {
         recoveryKey = nextRecovery;
       }
       chart.textContent = scope ? `Current client ${id}` : scopeMessage;
-      const ready = Boolean(scope) && !running && !addingInput;
+      const ready = Boolean(scope) && !running && !updatingQueue;
       for (const input of [file, reviewed, discardConfirmed]) input.disabled = !ready;
-      recovery.hidden = !pendingReviewId;
       if (queue) {
         const entry = selectedEntry();
+        const latest = entry?.attempts.at(-1)?.result;
+        const nextPending = !entry?.archivedAt && latest?.status === "recovery_required" ? latest.pendingReviewId : undefined;
+        if (pendingReviewId !== nextPending) discardConfirmed.checked = false;
+        pendingReviewId = nextPending;
+        discardInstructions.textContent = pendingReviewId
+          ? `Review Unsaved Changes item ${pendingReviewId} against the original filing. Confirm its discard only if you verified that it belongs to this filing and discarded it in SmartCare.`
+          : "";
         const active = entries.some(item => item.attempts.some(attempt => !attempt.result));
-        file.disabled ||= !queueChartKey || loadingQueue || addingInput;
-        queueEntry.disabled = running || loadingQueue || !entries.length;
-        submit.disabled = !(ready && queueChartKey && entry && !entry.attempts.length && !active && reviewed.checked);
+        const canRefile = trainingLauncher && Boolean(entry && !entry.archivedAt && lastVerified(entry));
+        amendmentLabel.hidden = !canRefile;
+        amendmentFile.disabled = !ready || !canRefile || active || loadingQueue;
+        confirmRefile.disabled = amendmentFile.disabled || !proposedAmendment || !reviewed.checked;
+        cancelRefile.disabled = !ready;
+        file.disabled ||= !queueChartKey || loadingQueue || updatingQueue;
+        queueEntry.disabled = running || updatingQueue || loadingQueue || !entry;
+        queueInput.disabled = running || updatingQueue;
+        queueArchive.disabled = !ready || loadingQueue;
+        queueClear.disabled = !ready || !entry || Boolean(entry.archivedAt) || Boolean(entry.attempts.some(attempt => !attempt.result));
+        queueClear.hidden = Boolean(entry?.archivedAt);
+        submit.textContent = entry?.attempts.length ? "Retry" : "File unsigned draft";
+        submit.hidden = Boolean(entry?.archivedAt);
+        submit.disabled = !(ready && queueChartKey && entry && !entry.archivedAt && !active && !proposedAmendment && reviewed.checked);
       } else {
         submit.disabled = !(ready && file.files?.length && reviewed.checked);
       }
-      close.disabled = running || addingInput;
+      recovery.hidden = !pendingReviewId;
+      close.disabled = running || updatingQueue;
       return scope ? id : undefined;
     }
 
@@ -337,49 +434,117 @@ type SmartCarePanelQueue = {
       host.remove();
     });
     if (queue) {
-      queueEntry.addEventListener("change", () => {
+      queueArchive.addEventListener("change", () => {
         invalidateConfirmation();
-        renderSelection();
+        renderQueue();
       });
-      file.addEventListener("change", async () => {
-        const selected = file.files?.[0];
-        if (!selected || !updateChart() || !queueChartKey || addingInput || loadingQueue || running) return;
+      queueClear.addEventListener("click", async () => {
+        updateChart();
+        const entry = selectedEntry();
+        if (queueClear.disabled || !entry) return;
         const key = queueChartKey;
         const generation = queueGeneration;
-        const stillCurrent = () => generation === queueGeneration && queue.chart()?.key === key;
-        file.value = "";
-        addingInput = true;
+        updatingQueue = true;
         invalidateConfirmation();
         updateChart();
         queueMessage.textContent = "";
         try {
-          const json = await selected.text();
-          const input = await smartCareParseFiling({ file: new Blob([json]) });
+          const archived = await queue.request({ action: "archive", chartKey: key, entryId: entry.id });
+          if (generation === queueGeneration) {
+            entries = entries.map(item => item.id === archived.id ? archived : item);
+            renderQueue();
+          }
+        } catch (error) {
+          if (generation === queueGeneration) queueMessage.textContent = (error as Error).message;
+        } finally {
+          updatingQueue = false;
+          updateChart();
+        }
+      });
+      queueEntry.addEventListener("change", () => {
+        invalidateConfirmation();
+        renderSelection();
+      });
+      queueInput.addEventListener("change", () => {
+        invalidateConfirmation();
+        renderDiagnoses();
+      });
+      amendmentFile.addEventListener("change", async () => {
+        const selected = amendmentFile.files?.[0];
+        const entry = selectedEntry();
+        const verified = entry && lastVerified(entry);
+        if (!selected || !updateChart() || amendmentFile.disabled || !entry || !verified) return;
+        resetAmendment();
+        const generation = queueGeneration;
+        const stillCurrent = () => generation === queueGeneration && queue.chart()?.key === queueChartKey &&
+          selectedEntry()?.id === entry.id;
+        updatingQueue = true;
+        invalidateConfirmation();
+        updateChart();
+        queueMessage.textContent = "";
+        try {
+          const input = await readQueueInput(selected, entry.clientId);
           if (!stillCurrent()) return;
-          if ("status" in input) throw new Error(input.reason);
-          if (input.clientId !== queue.chart()?.clientId) throw new Error("The JSON client ID does not match the open chart.");
-          const entry = await queue.request({ action: "add", chartKey: key, source: selected.name, json, diagnoses: input.diagnoses });
+          proposedAmendment = { ...input, targetAttemptId: verified.id };
+          amendmentTarget.textContent = `Refile ${selected.name} to document ${verified.result.documentId} for client ${entry.clientId}.`;
+          fillDiagnoses(amendmentRows, input.diagnoses);
+          refileConfirmation.hidden = false;
+        } catch (error) {
+          if (stillCurrent()) queueMessage.textContent = (error as Error).message;
+        } finally {
+          updatingQueue = false;
+          updateChart();
+        }
+      });
+      cancelRefile.addEventListener("click", () => {
+        resetAmendment();
+        invalidateConfirmation();
+        updateChart();
+      });
+      confirmRefile.addEventListener("click", () => void runFiling("refile"));
+      file.addEventListener("change", async () => {
+        const selected = file.files?.[0];
+        const clientId = updateChart();
+        if (!selected || !clientId || file.disabled) return;
+        const key = queueChartKey;
+        const generation = queueGeneration;
+        const stillCurrent = () => generation === queueGeneration && queue.chart()?.key === key;
+        file.value = "";
+        updatingQueue = true;
+        invalidateConfirmation();
+        updateChart();
+        queueMessage.textContent = "";
+        try {
+          const input = await readQueueInput(selected, clientId);
+          if (!stillCurrent()) return;
+          const entry = await queue.request({ action: "add", chartKey: key, ...input });
           if (stillCurrent()) {
             entries = [...entries, entry];
+            queueArchive.checked = false;
             renderQueue(entry.id);
             invalidateConfirmation();
           }
         } catch (error) {
           if (stillCurrent()) queueMessage.textContent = (error as Error).message;
         } finally {
-          addingInput = false;
+          updatingQueue = false;
           updateChart();
         }
       });
     }
     progress.addEventListener("cancel", event => event.preventDefault());
-    form.addEventListener("submit", async event => {
+    form.addEventListener("submit", event => {
       event.preventDefault();
+      void runFiling("submit");
+    });
+    async function runFiling(action: "submit" | "refile") {
       const clientId = updateChart();
       const confirmedChart = chartKey;
       const selected = file.files?.[0];
-      const entry = selectedEntry();
-      if (!clientId || (queue ? !entry : !selected) || submit.disabled) return;
+      let entry = selectedEntry();
+      const correction = action === "refile";
+      const amendment = correction ? proposedAmendment : undefined;
+      if (!clientId || (queue ? !entry : !selected) || (correction ? confirmRefile.disabled : submit.disabled)) return;
       const actionQueueKey = queueChartKey;
       const actionGeneration = queueGeneration;
       const stillCurrent = () => actionGeneration === queueGeneration && queue?.chart()?.key === actionQueueKey;
@@ -393,15 +558,22 @@ type SmartCarePanelQueue = {
       requestTiming.open = false;
       updateChart();
       let queueAttemptId: string | undefined;
+      let queueTarget: SmartCareQueueTarget | undefined;
       try {
         let input: Blob | undefined = selected;
         if (queue) {
           queueMessage.textContent = "";
-          const started = await queue.request({ action: "begin", chartKey: actionQueueKey, entryId: entry!.id });
+          const started = await queue.request({
+            action: "begin", chartKey: actionQueueKey, entryId: entry!.id,
+            filingAction: correction ? "refile" : entry!.attempts.length ? "retry" : "file",
+            inputVersion: Number(queueInput.value), amendment,
+          });
           queueAttemptId = started.attempt.id;
+          queueTarget = started.target;
           if (!stillCurrent()) throw new Error("The chart changed before the filing runner could start.");
-          entry!.attempts.push(started.attempt);
-          renderQueue(entry!.id);
+          entry = started.entry;
+          entries = entries.map(item => item.id === entry!.id ? started.entry : item);
+          renderQueue(entry.id);
           input = new Blob([started.json]);
         }
         progressClient.textContent = `Client ${clientId}`;
@@ -411,6 +583,9 @@ type SmartCarePanelQueue = {
           confirmedChart,
           confirmedDiscardedPendingId,
           queueFiling: Boolean(queue),
+          queueTarget,
+          queueCorrection: correction,
+          queueChartKey: queue ? actionQueueKey : undefined,
           onCheckpointWarning(_clientId, changes) {
             if (queue && !stillCurrent()) return;
             checkpointList.replaceChildren(...changes.map(change => {
@@ -474,7 +649,7 @@ type SmartCarePanelQueue = {
         }
       }
 
-      async function finishQueueAttempt(result: SmartCareFilingResult) {
+      async function finishQueueAttempt(result: SmartCareQueueResult) {
         if (stillCurrent()) {
           const attempt = entry!.attempts.find(item => item.id === queueAttemptId);
           if (attempt) attempt.result = result;
@@ -489,7 +664,7 @@ type SmartCarePanelQueue = {
           }
         }
       }
-    });
+    }
     document.body.append(host);
     updateChart();
     file.focus();
@@ -511,8 +686,35 @@ type SmartCarePanelQueue = {
     return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
   }
 
+  function inputTitle(input: SmartCareQueueEntry["inputs"][number]) {
+    return `${input.version === 1 ? "Original" : `Amendment ${input.version - 1}`} · ${input.source}`;
+  }
+
+  async function readQueueInput(file: File, clientId: string) {
+    const json = await file.text();
+    const input = await smartCareParseFiling({ file: new Blob([json]) });
+    if ("status" in input) throw new Error(input.reason);
+    if (input.clientId !== clientId) throw new Error("The JSON client ID does not match the open chart.");
+    return { source: file.name, json, diagnoses: input.diagnoses };
+  }
+
+  function lastVerified(entry: SmartCareQueueEntry) {
+    return entry.attempts.filter((attempt): attempt is SmartCareQueueAttempt & {
+      result: Extract<SmartCareFilingResult, { status: "filed" | "already_filed" }>;
+    } => attempt.result?.status === "filed" || attempt.result?.status === "already_filed").at(-1);
+  }
+
+  function fillDiagnoses(list: HTMLOListElement, diagnoses: SmartCareFilingInput["diagnoses"]) {
+    list.replaceChildren(...diagnoses.map(row => {
+      const item = document.createElement("li");
+      item.textContent = [row.icd10, row.type, row.severity].filter(Boolean).join(" · ");
+      return item;
+    }));
+  }
+
   function attemptLabel(attempt?: SmartCareQueueAttempt) {
     if (!attempt) return "Queued";
+    if (attempt.result?.filedJsonConflict) return "Conflict with filed JSON";
     switch (attempt.result?.status) {
       case undefined: return "Filing";
       case "filed": return "Filed";
@@ -520,21 +722,27 @@ type SmartCarePanelQueue = {
       case "draft_conflict":
       case "filing_blocked": return "Conflict";
       case "recovery_required":
+      case "wrong_client":
       case "session_unavailable": return "Recovery required";
       default: return "Failed";
     }
   }
 
-  function filingEvidence(result: SmartCareFilingResult) {
-    const ids = "documentIds" in result ? result.documentIds.join(", ") :
-      "documentId" in result ? result.documentId : "matchingDocumentId" in result ? result.matchingDocumentId : "";
+  function filingEvidence(result: SmartCareQueueResult) {
+    const ids = ("documentIds" in result ? result.documentIds.join(", ") :
+      "documentId" in result ? result.documentId : "matchingDocumentId" in result ? result.matchingDocumentId : "")
+      || result.observedDocument?.id;
     const pending = new Set(result.pendingItemIds ?? []);
     if ("pendingReviewId" in result && result.pendingReviewId) pending.add(result.pendingReviewId);
     const verified = result.status === "filed" || result.status === "already_filed";
+    const needsReview = ["recovery_required", "session_unavailable", "wrong_client", "draft_conflict", "filing_blocked"].includes(result.status);
+    const reason = "reason" in result ? result.reason : undefined;
     return {
-      state: verified ? "In Progress" : undefined,
+      state: result.observedDocument?.status ?? (verified ? "In Progress" : undefined),
+      documentIds: ids,
       records: [ids && `Document ${ids}`, ...[...pending].map(id => `Unsaved Changes item ${id}`)].filter(Boolean).join(" · "),
-      reason: "reason" in result ? result.reason : undefined,
+      reason: needsReview && reason && !reason.includes("Review Documents and Unsaved Changes")
+        ? `${reason} Review Documents and Unsaved Changes before trying again.` : reason,
     };
   }
 

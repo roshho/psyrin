@@ -67,16 +67,21 @@ function connect(chrome) {
   return { send, events, closed };
 }
 
-function selectSample(input, sample) {
+function selectSample(input, sample, filename = "diagnoses.json") {
   if (input.disabled) return;
-  const file = new File([JSON.stringify(sample, null, 2)], "diagnoses.json", { type: "application/json" });
+  const file = new File([JSON.stringify(sample, null, 2)], filename, { type: "application/json" });
   const selection = new DataTransfer();
   selection.items.add(file);
   input.files = selection.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-function demoPages(browser) {
+function demoPages(browser, pinned) {
+  const corrected = [
+    { icd10: "F33.1", type: "Primary", severity: "Low" },
+    { icd10: "Z59.00", type: "Additional" },
+    { icd10: "F41.1", type: "Provisional" },
+  ];
   const chart = `<!doctype html>
     <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SmartCare filing demo</title>
@@ -87,12 +92,19 @@ function demoPages(browser) {
       h1 { font-size: 28px; margin-bottom: 8px; }
       button { font: inherit; font-weight: 650; color: white; background: #076c70;
         border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; }
+      #simulated-documents { display: block; white-space: pre-wrap; margin-top: 12px; }
     </style>
     <script src="/demo/chart.js" defer></script>
     </head><body><header>SmartCare filing demo</header><main>
     <h1>${chartContext.CurrentClientName} · ${clientId}</h1>
     <p>Simulated chart. Use the sample to file and verify an unsigned draft.</p>
-    <button id="use-sample" type="button">Use sample JSON</button></main>
+    <button id="use-sample" type="button">Use sample JSON</button>
+    ${pinned ? `<button id="use-correction" type="button">Use corrected sample JSON</button>
+      <button id="clinician-edit" type="button">Save simulated clinician edit</button>
+      <p id="simulated-edit-result" role="status"></p>
+      <button id="review-documents" type="button">Review simulated Documents</button>
+      <output id="simulated-documents"></output>` : ""}
+    </main>
     ${hiddenInput("ctl00_hiddenFieldHistoryXML", "<History/>")}
     ${hiddenInput("BrowserWindowTimeStamp", "demo-tab")}
     </body></html>`;
@@ -102,7 +114,24 @@ function demoPages(browser) {
       smartCareOpenPanel();
       const input = document.getElementById("psyrin-smartcare-panel").shadowRoot.querySelector('input[type="file"]');
       (${selectSample.toString()})(input, ${JSON.stringify({ clientId, diagnoses })});
-    });`;
+    });
+    ${pinned ? `document.querySelector("#use-correction").addEventListener("click", () => {
+      smartCareOpenPanel();
+      const input = document.getElementById("psyrin-smartcare-panel").shadowRoot.querySelector("#queue-amendment-file");
+      (${selectSample.toString()})(input, ${JSON.stringify({ clientId, diagnoses: corrected })}, "corrected.json");
+    });
+    document.querySelector("#clinician-edit").addEventListener("click", async () => {
+      const response = await fetch("/demo/clinician-edit", { method: "POST" });
+      document.querySelector("#simulated-edit-result").textContent = await response.text();
+    });
+    document.querySelector("#review-documents").addEventListener("click", async () => {
+      const response = await fetch("/demo/documents");
+      const documents = await response.json();
+      document.querySelector("#simulated-documents").textContent = documents.map(({ documentId, status, rows }) =>
+        ["Document " + documentId + " · " + status, ...rows.map(({ icd10, type, severity }) =>
+          [icd10, type, severity].filter(Boolean).join(" · "))].join("\\n")
+      ).join("\\n\\n") || "No saved Diagnosis Documents";
+    });` : ""}`;
 
   return new Map([
     [browser.location.pathname, { body: chart, contentType: "text/html; charset=utf-8" }],
@@ -110,13 +139,14 @@ function demoPages(browser) {
   ]);
 }
 
-function simulation(cleanups, options) {
+async function simulation(cleanups, options, pinned) {
   const fixture = simulateSmartCare({ after: cleanup => cleanups.push(cleanup) }, {
     beforeRequest: () => delay(45),
     ...options,
+    pinned,
   });
   const { browser } = fixture;
-  const pages = demoPages(browser);
+  const pages = demoPages(browser, pinned);
 
   async function prepare(tab, events, sessionId) {
     async function respond({ requestId, request }) {
@@ -128,7 +158,21 @@ function simulation(cleanups, options) {
       const asset = request.method === "GET" ? pages.get(url.pathname) : undefined;
       let body = asset?.body ?? "";
       let status = asset ? 200 : 404;
-      if (request.method === "POST") {
+      let contentType = asset?.contentType ?? "text/plain; charset=utf-8";
+      if (pinned && request.method === "POST" && url.pathname === "/demo/clinician-edit") {
+        try {
+          fixture.editSaved([{ ...diagnoses[0], severity: "High" }, ...diagnoses.slice(1)]);
+          body = "Clinician edit saved with the same document version.";
+          status = 200;
+        } catch {
+          body = "File a draft before simulating an edit.";
+          status = 409;
+        }
+      } else if (pinned && request.method === "GET" && url.pathname === "/demo/documents") {
+        body = JSON.stringify(fixture.state().documents);
+        contentType = "application/json";
+        status = 200;
+      } else if (request.method === "POST") {
         try {
           const response = await browser.fetch(request.url, {
             method: "POST", credentials: "same-origin", headers: request.headers, body: request.postData,
@@ -141,7 +185,7 @@ function simulation(cleanups, options) {
       }
       await tab("Fetch.fulfillRequest", {
         requestId, responseCode: status, body: Buffer.from(body).toString("base64"),
-        responseHeaders: [{ name: "Content-Type", value: asset?.contentType ?? "text/plain; charset=utf-8" }],
+        responseHeaders: [{ name: "Content-Type", value: contentType }],
       });
     }
 
@@ -154,17 +198,23 @@ function simulation(cleanups, options) {
   return {
     url: browser.location.href, application: browser.location.href, fixture, prepare,
     flags: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"],
-    source: `document.addEventListener("DOMContentLoaded", () => { ${panelSource(browser)}\n }, { once: true });`,
+    source: pinned
+      ? await sandboxPanelFor(new URL("../", browser.location))
+      : `document.addEventListener("DOMContentLoaded", () => { ${panelSource(browser)}\n }, { once: true });`,
   };
 }
 
 async function sandboxPanelSource() {
+  return sandboxPanelFor(sandboxUrl);
+}
+
+async function sandboxPanelFor(applicationUrl) {
   const bundle = await buildSandboxPanel();
-  const path = `${sandboxUrl.pathname}BasePages/Application.aspx`;
+  const path = `${applicationUrl.pathname}BasePages/Application.aspx`;
   return `(() => {
-    const origin = ${JSON.stringify(sandboxUrl.origin)};
+    const origin = ${JSON.stringify(applicationUrl.origin)};
     const appPath = ${JSON.stringify(path)};
-    const application = ${JSON.stringify(sandboxUrl.pathname)};
+    const application = ${JSON.stringify(applicationUrl.pathname)};
     const sandboxQueuePanel = true;
     const onTrainingPage = () => location.origin === origin && location.pathname === appPath;
     if (window !== top || !onTrainingPage()) return;
@@ -218,11 +268,11 @@ async function sandbox() {
   };
 }
 
-async function startDemo({ headless = false, live = false, profile, fixtureOptions } = {}) {
+async function startDemo({ headless = false, live = false, pinned = false, profile, fixtureOptions } = {}) {
   const cleanups = [];
-  const mode = live ? await sandbox() : simulation(cleanups, fixtureOptions);
-  const environment = live ? "training" : "simulation";
-  profile ??= join(homedir(), ".config", "psyrin", live ? "sandbox-chrome" : "simulated-chrome");
+  const mode = live ? await sandbox() : await simulation(cleanups, fixtureOptions, pinned);
+  const environment = live ? "training" : pinned ? "correction-simulation" : "simulation";
+  profile ??= join(homedir(), ".config", "psyrin", live ? "sandbox-chrome" : pinned ? "simulated-correction-chrome" : "simulated-chrome");
   await mkdir(profile, { recursive: true, mode: 0o700 });
   const args = [
     `--user-data-dir=${profile}`, "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
@@ -263,8 +313,9 @@ async function startDemo({ headless = false, live = false, profile, fixtureOptio
 }
 
 if (require.main === module) {
-  const live = !process.argv.includes("--simulate");
-  startDemo({ live }).then(async demo => {
+  const pinned = process.argv.includes("--simulate-corrections");
+  const live = !pinned && !process.argv.includes("--simulate");
+  startDemo({ live, pinned }).then(async demo => {
     process.once("SIGINT", demo.close);
     process.once("SIGTERM", demo.close);
     console.log(live
