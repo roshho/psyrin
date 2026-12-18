@@ -13,7 +13,7 @@ const approvalsByTab = new WeakMap();
 const legacyOperations = [
   "catalog_lookup", "documents_list", "documents_page", "document_editor", "pending_editor",
   "pending_list", "draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save",
-  "unsigned_validation", "draft_delete",
+  "draft_delete",
 ];
 const chartReadOperations = ["documents_list", "documents_page", "document_editor", "pending_list", "pending_editor"];
 
@@ -35,8 +35,12 @@ function simulatedEvidence(operation, clientId) {
   if (operation === "draft_delete") return {
     targetAtUse: "Synthetic server checks clinic, chart, operator, saved revision, starting Documents and pending state at deletion.",
   };
-  if (operation === "autosave" || operation === "unsigned_save") return {
-    receiptBinding: "Synthetic server binds the receipt to the original scoped request and filing attempt.",
+  if (["draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save"].includes(operation)) return {
+    targetAtUse: "Synthetic server enforces the original clinic, operator, chart and expected draft state when applying the write.",
+    receiptBinding: "Synthetic server binds the receipt to the original scope, operation and write target.",
+    ...(operation === "unsigned_save" ? {
+      unsignedValidation: "Synthetic update on the checked pending item validates and can persist only an In Progress draft.",
+    } : {}),
   };
   return "Simulated server contract";
 }
@@ -136,6 +140,11 @@ function receiptIdentity(approval, clientId, operator, history, action) {
   return { ClientId: clientId, ClinicId: approval.clinic, OperatorId: operator, HistoryId: history, ScreenId: 978, Action: action };
 }
 
+function stageReceipt(approval, clientId, operator, history, action, fields) {
+  return metadata({ ...receiptIdentity(approval, clientId, operator, history, action),
+    DocumentId: 0, RequestProcessed: true, ErrorInfo: "", ErrorHTML: "", ...fields });
+}
+
 function draftRevisionXml({ documentId, version, modified = "2026-04-01T18:15:00" }) {
   return `<DataSetDocumentMaster><Documents><DocumentId>${documentId}</DocumentId><ModifiedDate>${modified}</ModifiedDate></Documents>
     <DocumentVersions><DocumentId>${documentId}</DocumentId><DocumentVersionId>${documentId}</DocumentVersionId>
@@ -152,6 +161,12 @@ function editor(document, clientId, scope = {}) {
     ...scope,
   }) + `<script>var doc = "${String.raw`\u003cDocumentId\u003e`}${document.documentId}${String.raw`\u003c/DocumentId\u003e`}";</script>
     <table id="ctl00_DiagnosisDocumentTabPage_GridViewInsert">${rows.join("")}</table>`;
+}
+
+function pendingEditor(id, diagnoses, approval, clientId) {
+  return editor({ documentId: "0", status: "New", diagnoses }, clientId, {
+    ClinicId: approval.clinic, ClientId: clientId, UnsavedChangeId: id, ScreenWithUnsavedChanges: "Y",
+  });
 }
 
 function openTab(t, globals, { timestamp = "training-tab", approval, simulateWrites = approval === legacyApproval,
@@ -220,5 +235,5 @@ function parseDiagnosisRow(tab, form) {
 module.exports = {
   openTab, loadPanel, loadModule, catalogApproval, legacyApproval,
   hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
-  filingScope, filingCheckpointKey, receiptIdentity, draftRevisionXml, simulatedStorage,
+  filingScope, filingCheckpointKey, receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor, simulatedStorage,
 };

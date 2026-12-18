@@ -148,17 +148,18 @@ declare var smartCareOpenPanel: () => void;
       const context = smartCareContext();
       const id = context.clientId;
       let scope: SmartCareFilingScope | undefined;
+      let next = "";
       let scopeMessage = "Open a signed-in SmartCare training chart.";
       if (/^[1-9]\d*$/.test(id)) {
         try {
           const run = startSmartCareRun("check_chart");
-          run.requireOperation(id, "catalog_lookup");
-          scope = run.filingScope(id);
+          const verified = run.filingScope(id);
+          next = run.chartConfirmation(id);
+          scope = verified;
         } catch (error) {
           if (error instanceof SmartCareContextError) scopeMessage = error.message;
         }
       }
-      const next = scope ? JSON.stringify([scope, context]) : "";
       if (next !== chartKey) {
         reviewed.checked = false;
         discardConfirmed.checked = false;
@@ -186,6 +187,7 @@ declare var smartCareOpenPanel: () => void;
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const clientId = updateChart();
+      const confirmedChart = chartKey;
       const selected = file.files?.[0];
       if (!clientId || !selected || submit.disabled) return;
       const runRecoveryKey = recoveryKey;
@@ -202,6 +204,7 @@ declare var smartCareOpenPanel: () => void;
         progressPhase.textContent = `${phaseNames.preflight}…`;
         progress.showModal();
         const result = await globalThis.smartCareFile(selected, {
+          confirmedChart,
           confirmedDiscardedPendingId,
           onCheckpointWarning(_clientId, changes) {
             checkpointList.replaceChildren(...changes.map(change => {
@@ -270,8 +273,8 @@ declare var smartCareOpenPanel: () => void;
   }
 
   function resultMessage(result: SmartCareFilingResult) {
-    if (result.status === "filed") return `Filed · document ${result.documentId} verified In Progress.`;
-    if (result.status === "already_filed") return `Already filed · document ${result.documentId} verified In Progress.`;
+    if (result.status === "filed") return `Filed · document ${result.documentId} verified In Progress with the requested diagnosis rows.`;
+    if (result.status === "already_filed") return `Already filed · document ${result.documentId} verified In Progress with the requested diagnosis rows.`;
     if ("operation" in result && result.operation) {
       return `${result.reason} ${result.operation} · ${result.phase}${result.runRef ? ` · ${result.runRef}` : ""}`;
     }

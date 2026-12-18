@@ -556,6 +556,10 @@ test("standalone preflight and read-only filing stop without writes or checkpoin
   assert.equal(filing.operation, "pending_editor");
   assert.equal(operations.length, 11);
   assert.equal(tab.localStorage.length, 0);
+  const panel = loadPanel(tab);
+  assert.equal(panel.querySelector("#chart-reviewed").disabled, true);
+  assert.equal(panel.querySelector('button[type="submit"]').disabled, true);
+  assert.equal(operations.length, 11);
 });
 
 test("a diagnosis string cannot add action or catalog parameters", async t => {

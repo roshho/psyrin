@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openTab, legacyApproval, loadPanel, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow,
-  filingCheckpointKey, receiptIdentity, draftRevisionXml, simulatedStorage } =
+  filingCheckpointKey, receiptIdentity, stageReceipt, draftRevisionXml, pendingEditor, simulatedStorage } =
   require("./helpers/smartcare-browser.cjs");
 
 const clientId = "14815";
@@ -35,7 +35,6 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
   const pending = new Map();
   const events = [];
   const ownership = new Map();
-  let grid = [];
   let nextDocument = 701;
   let nextPending = 201;
   let timestamp = "tab-1";
@@ -44,6 +43,7 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
 
   function tab(operator = "1") {
     let verifiedDraft;
+    let grid;
     const browser = openTab(t, {
       ClientID: clientId,
       CurrentClientName: "Scratch Client",
@@ -69,12 +69,20 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
         const parameters = new URLSearchParams((body.get("requestParametersValues") ?? "").replaceAll("^", "&"));
         const documentId = parameters.get("DocumentId");
         const endpoint = url.pathname.split("/").at(-1);
-        const operation = url.searchParams.get("FunctionName") ?? (documentId ? "editor" : action || endpoint);
+        const operation = url.searchParams.get("FunctionName") ??
+          (documentId === "0" ? "pending editor" : documentId ? "editor" : action || endpoint);
         events.push(operation);
         await fixture.pauseBeforeResponse?.(operation);
         const override = fixture.beforeResponse?.(operation, browser);
         if (override) return { url: url.href, ok: false, status: override, text: async () => "" };
 
+        // The simulated server resolves history and tab identity itself at the point of use.
+        const serverScope = fixture.serverScope ?? { clinic: approval.clinic, clientId, operator };
+        const bound = serverScope.clinic === approval.clinic && serverScope.clientId === clientId && serverScope.operator === operator;
+        if (["new", "InsertCustomGrid", "Autosave", "update"].includes(operation) && (!bound ||
+            (operation === "Autosave" ? body.get("CurrentTabId") !== "0" : body.get("historyId") !== "2"))) {
+          return { url: url.href, status: 409, text: async () => "" };
+        }
         let data;
         switch (operation) {
           case "ICDTenDiagnosisDocumentHandler.ashx":
@@ -85,14 +93,12 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
             data = documentGrid([...documents.values()].filter(row => row.documentId !== fixture.omittedDocumentId)) +
               metadata({ ClientId: clientId }) + (fixture.incompleteList ? "" : "<script>dxo.pageCount=1; dxo.pageIndex=0;</script>");
             break;
+          case "pending editor": {
+            const item = pending.get(parameters.get("UnsavedChangeId"));
+            data = pendingEditor(item.id, item.rows, approval, clientId);
+            break;
+          }
           case "editor": {
-            if (documentId === "0") {
-              const item = pending.get(parameters.get("UnsavedChangeId"));
-              data = editor({ documentId: "0", status: "New", diagnoses: item.rows }, clientId, {
-                ClinicId: approval.clinic, ClientId: clientId, UnsavedChangeId: item.id, ScreenWithUnsavedChanges: "Y",
-              });
-              break;
-            }
             const draft = documents.get(documentId);
             verifiedDraft = structuredClone({ draft, documents: [...documents.keys()] });
             data = editor({ ...draft, diagnoses: draft.rows }, clientId, {
@@ -110,23 +116,32 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
             break;
           }
           case "new":
+            assert.deepEqual(Object.fromEntries(body), { ajaxRequest: "true", historyId: "2", action: "new",
+              requestParametersValues: "NoteType=0^DocumentNavigationId=0^DocumentNavigationName=Diagnosis Document^CDAGProgramId=0" });
+            assert.ok(storage.has(filingCheckpointKey(approval, clientId, operator)));
             grid = [];
-            data = metadata({ ClientId: clientId, ObjectDocumentInformation: { DocumentId: 0, Author: "Operator" },
-              PageDataSetXml: "<DataSetDocumentMaster><Documents><AuthorId>1</AuthorId></Documents></DataSetDocumentMaster>" });
+            data = stageReceipt(approval, clientId, operator, "2", operation, { ObjectDocumentInformation: { DocumentId: 0, Author: "Operator" },
+              PageDataSetXml: `<DataSetDocumentMaster><Documents><AuthorId>${operator}</AuthorId></Documents></DataSetDocumentMaster>` });
             break;
           case "InsertCustomGrid": {
             const { icd10, type, severity, order } = parseDiagnosisRow(browser, body);
             assert.equal(order, grid.length + 1);
             grid.push({ icd10, type, severity });
-            data = metadata({ ErrorInfo: "" }) + `<div>${icd10}</div>`;
+            data = stageReceipt(approval, clientId, operator, "2", operation, {
+              DocumentVersionId: "-1", ICD10Code: icd10, DiagnosisOrder: order, DiagnosisTypeText: type, SeverityText: severity,
+            });
             break;
           }
           case "Autosave": {
+            assert.deepEqual(JSON.parse(body.get("UnsavedChangesXML")), { DataSetDocumentMaster: {
+              Documents: { AuthorId: operator }, _xmlns: "http://tempuri.org/DataSetDocumentMaster.xsd",
+              "_xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
+            } });
             const id = String(nextPending++);
             const token = body.get("CustomScreenFilters").split("=")[1];
-            pending.set(id, { id, client: clientId, screen: "978", documentId: "0", rows: [...grid], token });
+            pending.set(id, { id, client: clientId, screen: "978", documentId: "0", rows: structuredClone(grid), token });
             data = JSON.stringify({ ...receiptIdentity(approval, clientId, operator, "2", "Autosave"),
-              UnsavedChangeId: id, FilingAttempt: token, DocumentId: 0 });
+              UnsavedChangeId: id, FilingAttempt: token, DocumentId: 0, Error: "", DSXmlMergeError: "" });
             break;
           }
           case "DeleteUnsavedChangesById":
@@ -135,14 +150,24 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
             break;
           case "update": {
             const pendingId = parameters.get("UnsavedChangeId");
-            const { rows, token } = pending.get(pendingId);
+            const item = pending.get(pendingId);
+            if (item?.client !== clientId || item.documentId !== "0" || JSON.stringify(item.rows) !== JSON.stringify(grid)) {
+              return { url: url.href, status: 409, text: async () => "" };
+            }
+            assert.deepEqual(Object.fromEntries(parameters), {
+              UnsavedChangeId: pendingId, documentId: "0", DocumentNavigationId: "0", DocumentNavigationName: "Diagnosis Document",
+              IsRecordExistForProxy: "0", newAuhorId: operator, newauthorname: "Operator", associatedNoteScreenId: "0",
+              KeyScreenTabName: "", checkForWarnings: "1", ActionSignOrComplete: "true",
+            });
+            const { rows, token } = item;
             pending.delete(pendingId);
             const id = fixture.rejectBeforeSave ? "0" : String(nextDocument++);
             if (id !== "0") documents.set(id, { documentId: id, status: "In Progress", version: "1", rows });
             if (id !== "0") ownership.set(id, { FilingAttempt: token, FilingOperatorId: operator });
             data = metadata({
               ...receiptIdentity(approval, clientId, operator, "2", "update"), FilingAttempt: token, UnsavedChangeId: pendingId,
-              DocumentId: id, DocumentVersion: "1", PageDataSetXml: id === "0" ? undefined : draftRevisionXml(documents.get(id)),
+              DocumentId: id, DocumentVersion: id === "0" ? "0" : "1", RequestProcessed: true,
+              PageDataSetXml: id === "0" ? undefined : draftRevisionXml(documents.get(id)),
               ObjectDocumentInformation: { DocumentId: id, CurrentVersionStatusName: id === "0" ? "New" : "In Progress" },
               ValidationInfoHTML: fixture.validationError ?? "", WarningInfoHTML: "", ErrorInfo: "", ErrorHTML: "",
             });
@@ -431,6 +456,89 @@ test("a final save receipt survives a context change before readback", async t =
   assert.equal(stored.status, "verified");
   assert.deepEqual([...fixture.documents.keys()], [signed.documentId, retry.documentId]);
   assert.equal(fixture.pending.size, 0);
+});
+
+for (const [operation, property] of [
+  ["draft_new", "targetAtUse"], ["grid_delete", "targetAtUse"], ["grid_insert", "receiptBinding"],
+  ["autosave", "targetAtUse"], ["unsigned_save", "targetAtUse"], ["unsigned_save", "unsignedValidation"],
+  ["draft_delete", "targetAtUse"],
+]) {
+  test(`filing cannot start without ${operation} ${property} evidence`, async t => {
+    const account = legacyApproval.accounts[1];
+    const approval = { ...legacyApproval, accounts: { ...legacyApproval.accounts, 1: {
+      ...account, operationEvidence: { ...account.operationEvidence,
+        [operation]: { ...account.operationEvidence[operation], [property]: " " },
+      },
+    } } };
+    const fixture = trainingFixture(t, { approval });
+
+    const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+    assert.equal(result.status, "scope_denied");
+    assert.equal(result.operation, operation);
+    assert.deepEqual(fixture.events, []);
+    assert.equal(fixture.storage.size, 0);
+  });
+}
+
+test("a server history switch during initialization leaves the browser on the same chart and stops filing", async t => {
+  const fixture = trainingFixture(t);
+  fixture.pauseBeforeResponse = operation => {
+    if (operation === "new") fixture.serverScope = { clinic: "Other synthetic clinic", clientId, operator: "1" };
+  };
+  const browser = fixture.tab();
+
+  const result = await browser.smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(browser.ClientID, clientId);
+  assert.deepEqual(fixture.events.filter(operation => writeOperations.has(operation)), ["new"]);
+  assert.equal(fixture.events.at(-1), "new");
+  assert.deepEqual([...fixture.documents.values()], [signed]);
+  assert.equal(fixture.pending.size, 0);
+  assert.equal(fixture.storage.size, 1);
+});
+
+test("a pending edit changed between the editor and the save is preserved by the server", async t => {
+  const fixture = trainingFixture(t);
+  fixture.pauseBeforeResponse = operation => {
+    if (operation === "update") fixture.pending.get("201").rows[0].severity = "High";
+  };
+  const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(fixture.events.at(-1), "update");
+  assert.deepEqual([...fixture.documents.values()], [signed]);
+  assert.equal(fixture.pending.get("201").rows[0].severity, "High");
+  assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).awaiting, "save");
+});
+
+test("an ambiguous save error does not trigger immediate restoration even when a draft was saved", async t => {
+  const fixture = trainingFixture(t);
+  fixture.changeResponse = (operation, data) => operation === "update"
+    ? data.replace('&quot;ErrorInfo&quot;:&quot;&quot;', '&quot;ErrorInfo&quot;:&quot;unexpected write failure&quot;') : data;
+  const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(fixture.events.at(-1), "update");
+  assert.ok(fixture.documents.has("701"));
+  assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).awaiting, "save");
+  assert.equal(result.documentId, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /unexpected write failure/);
+});
+
+test("a conflicting revision in the save receipt stops before any readback or restoration", async t => {
+  const fixture = trainingFixture(t);
+  fixture.changeResponse = (operation, data) => operation === "update"
+    ? data.replace("&lt;/RevisionNumber&gt;", "&lt;/RevisionNumber&gt;&lt;RevisionNumber&gt;99&lt;/RevisionNumber&gt;")
+    : data;
+  const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(fixture.events.at(-1), "update");
+  const checkpoint = JSON.parse(fixture.storage.get(checkpointKey));
+  assert.equal(checkpoint.awaiting, "save");
+  assert.equal(checkpoint.documentId, undefined);
 });
 
 for (const operation of ["Autosave", "update"]) {
@@ -858,7 +966,7 @@ test("a lost autosave is attributed by an authoritative reference and matching e
   assert.equal(review.status, "recovery_required");
   assert.equal(review.pendingReviewId, "201");
   assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).pendingId, "201");
-  assert.ok(fixture.events.slice(before).includes("editor"));
+  assert.ok(fixture.events.slice(before).includes("pending editor"));
   assert.deepEqual(fixture.events.slice(before).filter(operation => writeOperations.has(operation)), []);
   assert.deepEqual([...fixture.pending.keys()], ["201"]);
 
