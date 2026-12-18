@@ -18,6 +18,8 @@ The earlier live recording shows the reset on that chart. It removes the previou
 
 To present the live readback, run `npm run demo` with the dedicated launcher profile and open scratch chart `14815`. Select **Use sample JSON**, confirm chart review, and submit the existing draft’s input. Point out the separate filing result, document ID, and document state. [Live launcher steps](../README.md#run-the-live-sandbox-demo)
 
+The live checked refile reached autosave on draft `346641` and stopped at **Recovery required**. SmartCare opened pending item `261` when the runner requested the saved editor to check its revision before committing the amendment. An explicit pending read confirmed that item `261` belongs to this filing and contains the proposed **Medium** severity. The runner stopped before issuing the save. [Play the live refile attempt](images/smartcare/live-refile-recovery.mp4)
+
 ## Filing queue in the correction simulator
 
 Use the simulated chapter of the queue recording to show filing, same-ID **Retry**, and a checked correction on document `91001`. The simulator then changes the saved rows at the same version. A second amendment reports **Conflict with filed JSON** and the clinician’s rows remain visible in **Review simulated Documents**. Open **Filing history** to compare the original, verified correction, and blocked amendment. End with **Clear** and **Show archived requests**. [Play the queue recording](images/smartcare/filing-queue-demo.mp4) · [Run the correction simulator](../README.md#run-the-local-simulation)

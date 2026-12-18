@@ -1,0 +1,10 @@
+{
+  "files": {
+    "SKILL.md": "644:345e208863ad4a5404e0a323b2db3b1d974993e1e9f1c49b3044e835a75d3db0",
+    "UPSTREAM-LICENSE.txt": "644:0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+    "agents/openai.yaml": "644:fd41efb42c60c96320d6531be7e4bf15cbf5518cd652d57dff27ccffa46988e9"
+  },
+  "repository": "mattpocock/skills",
+  "revision": "8497ce434abe59d36dc159ef47d46b4f84912c4f",
+  "source": "skills/engineering/implement-spec"
+}

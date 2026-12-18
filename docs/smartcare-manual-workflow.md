@@ -65,6 +65,8 @@ The simulated Chrome chapter shows all three inputs on document `91001`. A check
 
 ## 4. Check whether someone changed a filed draft
 
+A live checked refile on scratch client `14815` staged a correction to document `346641` as Unsaved Changes item `261`. The panel stopped before save because SmartCare returned the pending editor when the runner requested the saved revision. The test left the item available for review. In this case use **Review Later** if SmartCare offers to discard all changes, since the chart also has earlier pending work. [Watch the live refile attempt](images/smartcare/live-refile-recovery.mp4)
+
 1. Reopen the saved row from **Documents** and compare it with the notes you made at filing. Look for a new status, version, author, effective date, or a row change. Check for added or removed rows and changes to type, severity, or order.
 2. In the editor, click the **More Detail** plus icon at the right of the document header. It exposes **Other Versions**, signer information, and acknowledgements. A change to the current rows can be meaningful even when the version or author is the same. The comparison shows what changed. It may take a clinician’s confirmation to determine who changed it or why.
 3. If the draft changed unexpectedly or moved to **Signed** or **Completed**, pause and reconcile with the clinician who owns it before creating or editing anything further.

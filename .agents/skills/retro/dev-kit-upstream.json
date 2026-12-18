@@ -1,0 +1,10 @@
+{
+  "files": {
+    "SKILL.md": "644:627dbb53d8d985bac9c0b13013e0f343ae975edd8ab0a213f6a18c649f2ff0e1",
+    "UPSTREAM-LICENSE.txt": "644:0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+    "agents/openai.yaml": "644:cb6fb9d7e6b4be5975f41f6def1dd00a1255bad5d9b02696b124c924a8b8745c"
+  },
+  "repository": "mattpocock/skills",
+  "revision": "8497ce434abe59d36dc159ef47d46b4f84912c4f",
+  "source": "skills/engineering/retro"
+}
