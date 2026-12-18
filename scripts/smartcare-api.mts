@@ -8,16 +8,38 @@ export type SmartCareFilingInput = {
 export type SmartCarePreflightResult =
   | { status: "input_cancelled" | "invalid_input"; reason: string }
   | { status: "preflight_failed"; clientId?: string; icd10?: string; reason: string }
-  | { status: "session_unavailable" | "wrong_client"; clientId: string; reason: string }
+  | SmartCareRequestFailure
   | { status: "draft_conflict"; clientId: string; documentIds: string[]; reason: string }
   | { status: "catalog_no_match" | "catalog_ambiguous"; clientId: string; icd10: string; reason: string }
   | { status: "filing_blocked"; clientId: string; matchingDocumentId?: string; reason: string };
+
+export type SmartCareCatalogResult = {
+  status: "catalog_resolved";
+  mappings: { icd10: string; ICD10CodeId: number; SNOMEDCTCode: string; SNOMEDCTCodeId: number }[];
+};
+
+export type SmartCareOperation =
+  | "catalog_lookup" | "documents_list" | "documents_page" | "document_editor" | "pending_editor"
+  | "pending_list" | "draft_new" | "grid_delete" | "grid_insert" | "autosave" | "unsigned_save"
+  | "unsigned_validation" | "pending_delete" | "draft_delete";
+
+type SmartCareRequestDiagnostic = {
+  reason: string;
+  operation: SmartCareOperation;
+  phase: SmartCarePhase;
+  runRef?: string;
+};
+
+export type SmartCareRequestFailure = SmartCareRequestDiagnostic & {
+  status: "scope_denied" | "session_unavailable" | "wrong_client";
+};
 
 export type SmartCareFilingResult = (
   | SmartCarePreflightResult
   | { status: "filed" | "already_filed"; clientId: string; documentId: string }
   | { status: "filing_failed"; clientId: string; reason: string }
-  | { status: "recovery_required"; clientId: string; documentId?: string; pendingReviewId?: string; reason: string }
+  | ({ status: "recovery_required"; clientId: string; documentId?: string; pendingReviewId?: string; reason: string }
+      & Partial<SmartCareRequestDiagnostic>)
 ) & { checkpointChanges?: string[] };
 
 export type SmartCarePhase = "preflight" | "check_chart" | "recovery" | "stage" | "save" | "verify";

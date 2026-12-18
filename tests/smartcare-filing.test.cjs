@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, loadPanel, metadata, documentGrid, editor, parseDiagnosisRow } = require("./helpers/smartcare-browser.cjs");
+const { openTab, loadModule, legacyApproval, loadPanel, metadata, documentGrid, editor, parseDiagnosisRow } = require("./helpers/smartcare-browser.cjs");
 
 const clientId = "14824";
 const documentId = "91001";
@@ -74,7 +74,7 @@ function simulateSmartCare(t, { documents = [], pendingDraftId, beforeRequest = 
       Object.defineProperty(response, "url", { value: request.url });
       return response;
     },
-  });
+  }, { approval: legacyApproval });
   let grid;
   let pending = pendingDraftId ? { documentId: pendingDraftId, rows: [] } : undefined;
 
@@ -222,7 +222,7 @@ test("the browser module files diagnosis objects and returns results without ope
     });
   }
 
-  const { fileDiagnosisDraft } = await import("../dist/smartcare-api.mjs");
+  const { fileDiagnosisDraft } = await loadModule(t, legacyApproval);
   assert.equal((await fileDiagnosisDraft({ clientId, diagnoses })).status, "preflight_failed");
   for (const key of browserGlobals) {
     Object.defineProperty(globalThis, key, { configurable: true, get: () => tab[key] });
@@ -424,7 +424,7 @@ test("filing on a different open chart stops before requesting SmartCare", async
   browser.ClientID = 14815;
   const result = await browser.smartCareFile(diagnosisFile);
   assert.equal(result.status, "wrong_client");
-  assert.equal(result.clientId, clientId);
+  assert.equal(result.clientId, undefined);
   assert.deepEqual(timeline, []);
 });
 
@@ -436,7 +436,7 @@ test("an open chart that becomes stale during the Documents read stops the filin
   });
   const result = await browser.smartCareFile(diagnosisFile);
   assert.equal(result.status, "wrong_client");
-  assert.match(result.reason, /chart changed during readback/);
+  assert.equal(result.operation, "documents_list");
   assert.deepEqual(writes(), []);
 });
 
@@ -466,7 +466,8 @@ test("an operator change during catalog lookup stops before any SmartCare write"
   });
   const result = await browser.smartCareFile(diagnosisFile);
   assert.equal(result.status, "session_unavailable");
-  assert.equal(result.clientId, clientId);
+  assert.equal(result.clientId, undefined);
+  assert.equal(result.operation, "catalog_lookup");
   assert.deepEqual(writes(), []);
 });
 
@@ -478,7 +479,7 @@ test("preflight stops when the banner tab changes during catalog lookup", async 
   });
   const result = await browser.smartCarePreflight(diagnosisFile);
   assert.equal(result.status, "wrong_client");
-  assert.match(result.reason, /chart changed during catalog lookup/);
+  assert.equal(result.operation, "catalog_lookup");
   assert.deepEqual(writes(), []);
 });
 
@@ -516,7 +517,7 @@ test("switching charts after a grid write stops further writes and requires reco
   const result = await smartCare.browser.smartCareFile(diagnosisFile);
   assert.equal(result.status, "recovery_required");
   assert.equal(result.clientId, clientId);
-  assert.match(result.reason, /chart changed during filing/);
+  assert.equal(result.operation, "grid_insert");
   assert.deepEqual(smartCare.writes(), ["new", "InsertCustomGrid"]);
   assert.deepEqual(await smartCare.pending(), { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
 });
@@ -530,7 +531,7 @@ test("losing the session after SmartCare retains an autosave stops the save and 
   const result = await smartCare.browser.smartCareFile(diagnosisFile);
   assert.equal(result.status, "recovery_required");
   assert.equal(result.clientId, clientId);
-  assert.match(result.reason, /session changed during filing/);
+  assert.equal(result.operation, "autosave");
   assert.deepEqual(smartCare.writes(), ["new", "InsertCustomGrid", "InsertCustomGrid", "InsertCustomGrid", "Autosave"]);
   const pending = await smartCare.pending();
   assert.equal(pending.UnsavedChangeId, Number(pendingId));

@@ -146,10 +146,17 @@ declare var smartCareOpenPanel: () => void;
 
     function updateChart() {
       const context = smartCareContext();
-      const id = String(globalThis.ClientID ?? "");
-      const active = /^[1-9]\d*$/.test(id) && !!context.timestamp &&
-        /^[1-9]\d*$/.test(context.operator) && !!context.historyId && context.historyId !== "0" &&
-        !!context.clientName && location.pathname.endsWith("/AppleseedSmartcareTrain/BasePages/Application.aspx");
+      const id = context.clientId;
+      let active = false;
+      let scopeMessage = "Open a signed-in SmartCare training chart.";
+      if (/^[1-9]\d*$/.test(id)) {
+        try {
+          startSmartCareRun("check_chart").requireOperation(id, "catalog_lookup");
+          active = true;
+        } catch (error) {
+          if (error instanceof SmartCareContextError) scopeMessage = error.message;
+        }
+      }
       const next = active ? JSON.stringify([id, context]) : "";
       if (next !== chartKey) {
         reviewed.checked = false;
@@ -162,7 +169,7 @@ declare var smartCareOpenPanel: () => void;
         discardConfirmed.checked = false;
         recoveryKey = nextRecovery;
       }
-      chart.textContent = active ? `Current client ${id}` : "Open a signed-in SmartCare training chart.";
+      chart.textContent = active ? `Current client ${id}` : scopeMessage;
       const ready = active && !running;
       for (const input of [file, reviewed, discardConfirmed]) input.disabled = !ready;
       recovery.hidden = !pendingReviewId;
@@ -223,7 +230,13 @@ declare var smartCareOpenPanel: () => void;
         discardInstructions.textContent = pendingReviewId
           ? `If pending item ${pendingReviewId} is still in Unsaved Changes, open it and check the chart and ordered diagnoses against the original JSON. Discard it only if you verify it belongs to this filing. After discarding, choose the corrected JSON and confirm here.`
           : "";
-        showStatus(`Client ${clientId} · ${resultMessage(result)}`);
+        if ("operation" in result && result.operation) {
+          checkpointChanges.hidden = true;
+          checkpointList.replaceChildren();
+          showStatus(resultMessage(result));
+        } else {
+          showStatus(`Client ${clientId} · ${resultMessage(result)}`);
+        }
       } catch {
         showStatus("The filing runner stopped unexpectedly. Review Documents and Unsaved Changes before trying again.");
       } finally {
@@ -258,6 +271,9 @@ declare var smartCareOpenPanel: () => void;
   function resultMessage(result: SmartCareFilingResult) {
     if (result.status === "filed") return `Filed · document ${result.documentId} verified In Progress.`;
     if (result.status === "already_filed") return `Already filed · document ${result.documentId} verified In Progress.`;
+    if ("operation" in result && result.operation) {
+      return `${result.reason} ${result.operation} · ${result.phase}${result.runRef ? ` · ${result.runRef}` : ""}`;
+    }
     const label = result.status.replaceAll("_", " ");
     const documentIds = "documentIds" in result ? result.documentIds.join(", ") :
       "documentId" in result ? result.documentId : "matchingDocumentId" in result ? result.matchingDocumentId : undefined;

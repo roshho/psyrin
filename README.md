@@ -2,6 +2,8 @@
 
 File an unsigned Diagnosis Document in the SmartCare training portal from a JSON file. See the [assignment brief](docs/instructions.md) and the [findings from the training runs](docs/smartcare-exploration.md).
 
+The current build ships with an empty deployment policy and sends no SmartCare requests. An integration-owner-approved deployment can enable exact catalog lookup through `smartCarePreflight(file)`. Readback, filing, and recovery await operation-specific verification. See the [request inventory](docs/smartcare-request-inventory.md).
+
 ## Run the filing script
 
 Use Node.js 24 and a Chromium browser with Web Locks support. The script runs in the original signed-in SmartCare tab to reuse its authenticated session and chart context. It files over HTTP, using the requests SmartCare uses for staging, validation, saving, and readback.

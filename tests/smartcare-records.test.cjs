@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
+const { openTab, legacyApproval, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
   require("./helpers/smartcare-browser.cjs");
 
 const standardRows = [
@@ -168,7 +168,7 @@ function simulateSmartCare(t, {
 
       assert.fail(`Unexpected write to ${path} (${action ?? fn})`);
     },
-  });
+  }, { approval: legacyApproval });
   return {
     file(diagnoses = standardRows) {
       return context.smartCareFile(new Blob([JSON.stringify({ clientId, diagnoses })]));
@@ -375,7 +375,8 @@ for (const status of [401, 403]) {
     const result = await chart.file();
 
     assert.equal(result.status, "session_unavailable");
-    assert.equal(result.clientId, "14838");
+    assert.equal(result.clientId, undefined);
+    assert.equal(result.operation, "documents_page");
     assert.deepEqual(chart.writes, []);
     assert.deepEqual(chart.records(), starting);
   });
@@ -397,7 +398,8 @@ test("filing recognizes SmartCare's HTTP 200 session expiry metadata before writ
   const result = await chart.file();
 
   assert.equal(result.status, "session_unavailable");
-  assert.equal(result.clientId, "14838");
+  assert.equal(result.clientId, undefined);
+  assert.equal(result.operation, "documents_page");
   assert.match(result.reason, /session expired/i);
   assert.deepEqual(chart.writes, []);
   assert.deepEqual(chart.records(), starting);
@@ -417,7 +419,7 @@ test("a transport failure on a later Documents page stops filing", async t => {
   const result = await chart.file();
 
   assert.equal(result.status, "preflight_failed");
-  assert.match(result.reason, /Documents transport failure/);
+  assert.equal(result.reason, "The SmartCare response could not be read.");
   assert.deepEqual(chart.writes, []);
   assert.deepEqual(chart.records(), starting);
 });
