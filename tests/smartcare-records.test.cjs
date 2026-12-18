@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, legacyApproval, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
+const { openTab, legacyApproval, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow, receiptIdentity } =
   require("./helpers/smartcare-browser.cjs");
 
 const standardRows = [
@@ -29,11 +29,13 @@ function simulateSmartCare(t, {
   const reads = [];
   const writes = [];
   let gridRows = [];
+  let pendingToken;
+  const filingTokens = new Map();
   const context = openTab(t, {
     ClientID: clientId, CurrentClientName: "Training Client", CurrentHistoryId: 2, globalBannerTabIndex: 0,
     ApplicationLoggedInUserID: 1,
     navigator: { locks: { request: async (name, { ifAvailable }, file) => {
-      assert.equal(name, `smartcare-filing:${clientId}`);
+      assert.match(name, /^smartcare-filing:/);
       assert.equal(ifAvailable, true);
       return file({ name });
     } } },
@@ -90,7 +92,7 @@ function simulateSmartCare(t, {
         assert.match(parameters, new RegExp(`\\^clientId=${clientId}\\^`));
         const stored = state.saved.find(doc => doc.documentId === documentId);
         assert.ok(stored);
-        return reply("editor", editor(stored, clientId), { documentId });
+        return reply("editor", editor(stored, clientId, { FilingAttempt: filingTokens.get(documentId), FilingOperatorId: "1" }), { documentId });
       }
 
       const write = { path, action: action ?? fn };
@@ -128,9 +130,11 @@ function simulateSmartCare(t, {
             diagnoses: rows.map(({ icd10, type, severity }) => ({ icd10, type, severity })),
           };
           state.saved.unshift(document);
+          filingTokens.set(document.documentId, pendingToken);
           state.pending.splice(pendingIndex, 1);
           return response(metadata({
-            ClientId: clientId,
+            ...receiptIdentity(legacyApproval, clientId, "1", "2", "update"), UnsavedChangeId: target.UnsavedChangeId,
+            FilingAttempt: pendingToken, DocumentId: document.documentId, DocumentVersion: document.version,
             ObjectDocumentInformation: { DocumentId: document.documentId, CurrentVersionStatusName: document.status },
             ValidationInfoHTML: "", WarningInfoHTML: "", ErrorInfo: "", ErrorHTML: "",
           }));
@@ -161,9 +165,11 @@ function simulateSmartCare(t, {
         assert.equal(url.searchParams.get("KeyFieldValue"), "0");
         assert.equal(request.body.get("UnsavedChangeId"), "0");
         const id = "223";
+        pendingToken = request.body.get("CustomScreenFilters").split("=")[1];
         state.pending.push({ id, clientId, documentId: "0", diagnoses: structuredClone(gridRows) },
           ...structuredClone(pendingAfterAutosave));
-        return response(JSON.stringify({ UnsavedChangeId: Number(id), Error: "", DSXmlMergeError: "" }));
+        return response(JSON.stringify({ ...receiptIdentity(legacyApproval, clientId, "1", "2", "Autosave"),
+          UnsavedChangeId: Number(id), DocumentId: 0, FilingAttempt: pendingToken, Error: "", DSXmlMergeError: "" }));
       }
 
       assert.fail(`Unexpected write to ${path} (${action ?? fn})`);
@@ -506,7 +512,7 @@ test("B preserves the chart when a carried diagnosis lacks a temporary row ident
 
   const result = await chart.file();
 
-  assert.equal(result.status, "filing_failed");
+  assert.equal(result.status, "recovery_required");
   assert.match(result.reason, /could not be identified as a row in the new draft/);
   assert.deepEqual(chart.writes.map(write => write.action), ["new"]);
   assert.deepEqual(chart.records(), starting);

@@ -38,8 +38,8 @@ export type SmartCareFilingResult = (
   | SmartCarePreflightResult
   | { status: "filed" | "already_filed"; clientId: string; documentId: string }
   | { status: "filing_failed"; clientId: string; reason: string }
-  | ({ status: "recovery_required"; clientId: string; documentId?: string; pendingReviewId?: string; reason: string }
-      & Partial<SmartCareRequestDiagnostic>)
+  | { status: "recovery_required"; clientId: string; documentId?: string; pendingReviewId?: string; reason: string }
+  | ({ status: "recovery_required"; clientId?: never; documentId?: never; pendingReviewId?: never } & SmartCareRequestDiagnostic)
 ) & { checkpointChanges?: string[] };
 
 export type SmartCarePhase = "preflight" | "check_chart" | "recovery" | "stage" | "save" | "verify";
