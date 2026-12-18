@@ -97,9 +97,9 @@ The live fault harness admitted the three known starting drafts on scratch clien
 
 ### Live checked refile
 
-**Verified in training.** Before the refile, scratch client `14815` had diagnosis document `346641` **In Progress** with `F33.1` Primary at **Low** severity and `F41.1` Additional. Checked Refile staged the proposed change to **Medium** as Unsaved Changes item `261`. When the runner requested the saved editor to recheck its revision, SmartCare returned the pending editor. The runner stopped before sending an update and reported **Recovery required**. An explicit read verified the pending item's ownership and exact ordered rows. [Live refile recording](images/smartcare/live-refile-recovery.mp4)
+**Verified in training.** The first checked refile on scratch draft `346641` attempted to change `F33.1` severity from Low to Medium. SmartCare returned Unsaved Changes item `261` when the runner requested the saved editor, so the runner stopped before saving. An explicit pending read confirmed the item's ownership and exact ordered rows. With the later recovery change, Retry verified the original rows and revision after the operator discarded item `261`, then returned **Already filed**. [Recording of the original recovery stop](images/smartcare/live-refile-recovery.mp4)
 
-A separate cleanup discarded only item `261`. Fresh SmartCare reads confirmed the same Documents list, the original rows on `346641` at version `1`, and the continued presence of pending item `237` for draft `346634`. The launcher still reported **Recovery required** on Retry because it retained the interrupted amendment checkpoint.
+The updated launcher uses SmartCare’s native unsigned update with the verified document dataset and no pending item. It checks the persisted revision and ordered rows immediately before sending the update, then checks the independently saved result. On client `14815`, the panel changed `346641` to `F33.1` Primary with Low severity followed by `Z59.00` Provisional. A second checked refile restored the original `F41.1` Additional row. Both reads confirmed the same document ID, version `1`, and **In Progress** status. The Documents list stayed the same, and the final Unsaved Changes list contained only the existing item `237` for draft `346634`. [Live checked refile recording](images/smartcare/live-checked-refile.mp4)
 
 ## Next steps
 

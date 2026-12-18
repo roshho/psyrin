@@ -16,7 +16,7 @@ npm run demo
 3. After the panel reports **Filed**, reopen the reported document in SmartCare’s **Documents** list and check that it is **In Progress**. Confirm chart review again and use **Retry** on the selected entry to verify the same draft.
 4. To update a verified filing-owned draft, choose **Refile corrected JSON** and review the ordered rows and target document. Confirm chart review and click **Confirm refile**. Review **Documents** and **Unsaved Changes** if the filing reports a conflict or requires recovery.
 
-The live checked-refile test staged an amendment and stopped at **Recovery required** before the save. [Live refile findings and recording](docs/smartcare-exploration.md#live-checked-refile)
+The first live checked-refile trial stopped before saving when SmartCare returned the pending editor. The updated launcher later verified two checked refiles on the same unsigned draft and preserved the earlier pending work. [Live refile findings and recordings](docs/smartcare-exploration.md#live-checked-refile)
 
 **Filing history** keeps the original JSON, amendments, and every attempt's outcome. Verified filings move to history automatically. Requests that fail or need review stay in the active queue. Use **Show archived requests** on the matching chart to reopen a verified filing for **Retry** or **Refile corrected JSON**. **Archive request** moves an active request to history manually.
 

@@ -65,6 +65,8 @@ The standalone [bookmark launcher](../README.md#file-in-the-live-training-sandbo
 
 The simulated Chrome chapter shows all three inputs on document `91001`. A checked refile succeeds on the original unsigned draft. A later simulated clinician edit changes the saved rows under the same version. A second amendment stops with **Conflict with filed JSON**, and **Review simulated Documents** still shows the clinician’s rows. The recording ends by reopening the archived request. [Watch the correction and archive sequence](images/smartcare/filing-queue-demo.mp4)
 
+The live checked-refile recording shows the updated panel replacing a diagnosis row in scratch draft `346641` and then restoring its original rows. Independent SmartCare readback verified the same unsigned document after both saves. [Watch the successful live refile](images/smartcare/live-checked-refile.mp4)
+
 ## 4. Check whether someone changed a filed draft
 
 A live checked refile on scratch client `14815` staged a correction to document `346641` as Unsaved Changes item `261`. The panel stopped before save because SmartCare returned the pending editor when the runner requested the saved revision. The test left the item available for review. In this case use **Review Later** if SmartCare offers to discard all changes, since the chart also has earlier pending work. [Watch the live refile attempt](images/smartcare/live-refile-recovery.mp4)
