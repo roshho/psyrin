@@ -6,6 +6,15 @@ const diagnoses = [{ icd10: "A01.0", type: "Primary" }];
 const input = { clientId: "4101", diagnoses };
 const file = new Blob([JSON.stringify(input)]);
 
+test("SmartCare response HTML is parsed in a detached document without a browsing context", t => {
+  const tab = openTab(t, {});
+  const fragment = tab.parseSmartCareHtml('<p id="parsed-response">Response data</p>');
+
+  assert.equal(fragment.ownerDocument.defaultView, null);
+  assert.equal(fragment.querySelector("#parsed-response").textContent, "Response data");
+  assert.equal(tab.document.getElementById("parsed-response"), null);
+});
+
 test("the shipped SmartCare scripts deny a signed-in-looking tab without deployment approval", async t => {
   let requests = 0;
   const tab = openTab(t, {

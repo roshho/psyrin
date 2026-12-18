@@ -307,9 +307,7 @@ var startSmartCareRun = (() => {
         hiddenFieldApplicationHistoryXML: context.historyXml!, CurrentBannerTabIndex: context.bannerTab, ...parameters,
       });
       requireOperation(clientId, operation);
-      const template = document.createElement("template");
-      template.innerHTML = html;
-      const content = template.content;
+      const content = parseSmartCareHtml(html);
       const metadata = smartCarePageResponse(content, true);
       const hiddenClients = content.querySelectorAll<HTMLInputElement>('input[id$="_Hidden_ClientId"]');
       const clinicRequired = account.operationEvidence[operation]!.clinicIdentity === "metadata";
@@ -478,6 +476,14 @@ var startSmartCareRun = (() => {
   };
 })();
 
+function parseSmartCareHtml(html: string): DocumentFragment {
+  const template = document.createElement("template");
+  // Template contents have no browsing context. Callers only extract data and never insert these nodes.
+  // https://html.spec.whatwg.org/multipage/scripting.html#the-template-element
+  template.innerHTML = html; // nosemgrep: browser-html-injection
+  return template.content;
+}
+
 function smartCarePageResponse(page: Document | DocumentFragment, optional = false) {
   const fields = page.querySelectorAll<HTMLInputElement>('input[id$="_HiddenFieldPageResponse"]');
   if (!fields.length && optional) return;
@@ -560,7 +566,7 @@ async function readSmartCareDiagnosisEditor(
     hiddenFieldApplicationHistoryXML: document.querySelector<HTMLInputElement>("#ctl00_hiddenFieldHistoryXML")!.value,
     DFATabIndex: "undefined", requestParametersValues: `${pending}DocumentId=${documentId}^MoreDetail=N^${chart}`,
   });
-  const page = new DOMParser().parseFromString(html, "text/html");
+  const page = parseSmartCareHtml(html);
   const client = page.querySelector<HTMLInputElement>('input[id$="_Hidden_ClientId"]')?.value;
   const metadata = smartCarePageResponse(page);
   if (metadata.ErrorInfo || metadata.ErrorHTML) throw new SmartCareResponseError("SmartCare could not load the diagnosis editor.");
@@ -611,9 +617,7 @@ function smartCareDraftRevision(dataset: Element | undefined, documentId: string
 function smartCareSessionExpired(text: string) {
   if (!text.includes("SessionExpired")) return false;
   try {
-    const template = document.createElement("template");
-    template.innerHTML = text;
-    return smartCarePageResponse(template.content).ErrorInfo === "SessionExpired";
+    return smartCarePageResponse(parseSmartCareHtml(text)).ErrorInfo === "SessionExpired";
   } catch {
     return false;
   }

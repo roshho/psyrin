@@ -250,7 +250,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       const result = parseSmartCareObject(await post("pending_list"));
       if (result.Error || typeof result.UnsavedChangeHTML !== "string") throw new SmartCareWorkflowError("The SmartCare pending list could not be confirmed.");
       if (result.UnsavedChangeHTML === "" && result.UnsavedChangeId === 0) return [];
-      const page = new DOMParser().parseFromString(result.UnsavedChangeHTML, "text/html");
+      const page = parseSmartCareHtml(result.UnsavedChangeHTML);
       const entries = [...page.querySelectorAll("a[href], [onclick]")];
       if (entries.length === 0) throw new SmartCareWorkflowError("SmartCare returned unrecognized pending work.");
       return entries.map(element => {
@@ -891,7 +891,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
   }
 
   function pageResponse(html: string) {
-    return smartCarePageResponse(new DOMParser().parseFromString(html, "text/html"));
+    return smartCarePageResponse(parseSmartCareHtml(html));
   }
 
   function workflowReason(error: unknown, fallback: string) {
