@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "none",
+    "outFile": "dist/smartcare.js"
+  },
+  "files": [
+    "scripts/smartcare-readback.ts",
+    "scripts/smartcare-preflight.ts",
+    "scripts/smartcare-file.ts",
+    "scripts/smartcare-panel.ts"
+  ],
+  "include": []
+}

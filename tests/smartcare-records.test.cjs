@@ -52,7 +52,7 @@ function simulateSmartCare(t, {
         return response(changeResponse(read, html));
       };
       function response(html) {
-        const result = new Response(html);
+        const result = html instanceof Response ? html : new Response(html);
         Object.defineProperty(result, "url", { value: url.href });
         return result;
       }
@@ -227,6 +227,7 @@ test("B files only the requested rows and preserves the chart diagnosis", async 
   assert.deepEqual(structuredClone(stored), {
     status: "read", clientId: "14838",
     document: { documentId: "346620", status: "In Progress", version: "1" },
+    documents: [{ documentId: "346620", status: "In Progress", version: "1" }],
     diagnoses: storedStandardRows,
   });
   assert.deepEqual(chart.records().chartDiagnoses, [chartDiagnosis]);
@@ -286,6 +287,171 @@ for (const field of ["status", "version"]) {
     assert.deepEqual(chart.records(), starting);
   });
 }
+
+const signedDiagnosis = { ...laterDraft, documentId: "304", status: "Signed" };
+const paginatedChart = [signedDiagnosis, earlierDocuments[0], laterDraft];
+const paginationFaults = [
+  {
+    name: "a Diagnosis Document repeated across pages",
+    page: 1,
+    change: html => html.replace("978, 301, 0", "978, 304, 0"),
+    reason: /Documents list changed during pagination/,
+  },
+  {
+    name: "an incorrect page index",
+    page: 1,
+    change: html => html.replace("dxo.pageIndex=1;", "dxo.pageIndex=0;"),
+    reason: /Documents pagination/,
+  },
+  {
+    name: "a page count that changes during the read",
+    page: 1,
+    change: html => html.replace("dxo.pageCount=2;", "dxo.pageCount=1;"),
+    reason: /Documents pagination/,
+  },
+  {
+    name: "a zero-page report that still lists a Diagnosis Document",
+    page: 0,
+    change: html => html.replace("dxo.pageCount=2;", "dxo.pageCount=0;"),
+    reason: /Documents pagination/,
+  },
+  {
+    name: "a zero-page report that lists only Progress Notes on the first page",
+    page: 0,
+    saved: [...earlierDocuments, laterDraft],
+    change: html => html.replace("dxo.pageCount=2;", "dxo.pageCount=0;"),
+    reason: /Documents pagination/,
+  },
+];
+
+for (const { name, page, saved = paginatedChart, change, reason } of paginationFaults) {
+  test(`filing preserves the chart when Documents returns ${name}`, async t => {
+    const chart = simulateSmartCare(t, {
+      clientId: "14838",
+      saved,
+      changeResponse: (read, html) => read.kind === "all-date list" && read.page === page ? change(html) : html,
+    });
+    const starting = chart.records();
+
+    const result = await chart.file();
+
+    assert.deepEqual(chart.writes, []);
+    assert.equal(result.status, "preflight_failed");
+    assert.match(result.reason, reason);
+    assert.ok(chart.reads.some(read => read.kind === "all-date list" && read.page === page));
+    assert.deepEqual(chart.records(), starting);
+  });
+}
+
+test("readback accepts a zero-page report when the Documents grid has controls and no records", async t => {
+  const chart = simulateSmartCare(t, {
+    clientId: "14838",
+    changeResponse: (read, html) => read.kind === "all-date list"
+      ? html.replace("dxo.pageCount=1;", "dxo.pageCount=0;").replace(
+        "</table>",
+        '<tr><td><button onclick="OpenDocument(0, 100, 0, 0)">New</button></td></tr></table>',
+      ) : html,
+  });
+
+  const result = await chart.read();
+
+  assert.deepEqual(structuredClone(result), { status: "listed", clientId: "14838", documents: [] });
+});
+
+for (const status of [401, 403]) {
+  test(`filing reports a session failure when HTTP ${status} has an unreadable body`, async t => {
+    const chart = simulateSmartCare(t, {
+      clientId: "14838",
+      saved: paginatedChart,
+      changeResponse: (read, html) => read.kind === "all-date list" && read.page === 1
+        ? new Response(new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError("Simulated response stream failure"));
+          },
+        }), { status }) : html,
+    });
+    const starting = chart.records();
+
+    const result = await chart.file();
+
+    assert.equal(result.status, "session_unavailable");
+    assert.equal(result.clientId, "14838");
+    assert.deepEqual(chart.writes, []);
+    assert.deepEqual(chart.records(), starting);
+  });
+}
+
+test("filing recognizes SmartCare's HTTP 200 session expiry metadata before writing", async t => {
+  const chart = simulateSmartCare(t, {
+    clientId: "14838",
+    saved: paginatedChart,
+    changeResponse: (read, html) => read.kind === "all-date list" && read.page === 1
+      ? metadata({
+        ErrorInfo: "SessionExpired",
+        LoggedInUserId: 0,
+        RedirectURL: "/AppleseedSmartcareTrain/Login.aspx?Status=Logout&SessionExpire=Y",
+      }) : html,
+  });
+  const starting = chart.records();
+
+  const result = await chart.file();
+
+  assert.equal(result.status, "session_unavailable");
+  assert.equal(result.clientId, "14838");
+  assert.match(result.reason, /session expired/i);
+  assert.deepEqual(chart.writes, []);
+  assert.deepEqual(chart.records(), starting);
+});
+
+test("a transport failure on a later Documents page stops filing", async t => {
+  const chart = simulateSmartCare(t, {
+    clientId: "14838",
+    saved: paginatedChart,
+    changeResponse: (read, html) => {
+      if (read.kind === "all-date list" && read.page === 1) throw new TypeError("Simulated Documents transport failure");
+      return html;
+    },
+  });
+  const starting = chart.records();
+
+  const result = await chart.file();
+
+  assert.equal(result.status, "preflight_failed");
+  assert.match(result.reason, /Documents transport failure/);
+  assert.deepEqual(chart.writes, []);
+  assert.deepEqual(chart.records(), starting);
+});
+
+test("filing identifies an invalid severity before reading the chart", async t => {
+  const chart = simulateSmartCare(t, { clientId: "14838", saved: paginatedChart });
+  const starting = chart.records();
+
+  const result = await chart.file([standardRows[0], { ...standardRows[1], severity: 2 }]);
+
+  assert.equal(result.status, "invalid_input");
+  assert.match(result.reason, /Diagnosis 2.*severity/);
+  assert.deepEqual(chart.reads, []);
+  assert.deepEqual(chart.writes, []);
+  assert.deepEqual(chart.records(), starting);
+});
+
+test("filing identifies the affected code when a later catalog response is truncated", async t => {
+  const chart = simulateSmartCare(t, {
+    clientId: "14838",
+    saved: paginatedChart,
+    changeResponse: (read, html) => read.kind === "catalog" && read.icd10 === "F41.1" ? html.slice(0, -1) : html,
+  });
+  const starting = chart.records();
+
+  const result = await chart.file();
+
+  assert.equal(result.status, "preflight_failed");
+  assert.equal(result.clientId, "14838");
+  assert.equal(result.icd10, "F41.1");
+  assert.match(result.reason, /catalog lookup could not be read/);
+  assert.deepEqual(chart.writes, []);
+  assert.deepEqual(chart.records(), starting);
+});
 
 test("B blocks a filing when SmartCare does not identify the requested existing document in the editor", async t => {
   const chart = simulateSmartCare(t, {

@@ -1,6 +1,6 @@
 # SmartCare manual diagnosis workflow
 
-Practice in the training portal on client `14815`. The task is to file a Diagnosis Document on an existing chart and leave it **In Progress** for a clinician to review. The screenshots come from the scratch chart. The [assignment brief](sandbox-user-d.pdf) has the input and evaluation criteria.
+Practice in the training portal on client `14815`. The task is to file a Diagnosis Document on an existing chart and leave it **In Progress** for a clinician to review. The screenshots come from the scratch chart. The [assignment brief](instructions.md) has the input and evaluation criteria.
 
 ## 1. Find the client and check the chart
 
@@ -53,7 +53,7 @@ SmartCare permitted two **In Progress** Diagnosis Documents on `14815`. Both row
 
 **Remove one diagnosis.** In **Diagnosis List**, click the **Delete** icon on that specific row, check the **Do you want to delete this record?** prompt, and confirm the row removal. Review the resulting list before using **Save** to keep that correction. I verified the row-removal action on a pending addition to scratch draft `346580`, then discarded the pending edits.
 
-**Delete the entire draft.** Open the intended unsigned scratch document from **Documents**. Verify the chart and rows, then use the toolbar’s **Select Action** menu and choose **Delete**. SmartCare asks **Are you sure you want to delete this document for …?** Check the document before confirming. Afterwards, reopen **Documents** with the same filters and verify the intended row is gone. I reached this confirmation on `346580` and chose **Cancel**. The later [scratch tests](smartcare-exploration.md#additional-protocol-findings) confirmed deletion and readback on a separate disposable draft.
+**Delete the entire draft.** Open the intended unsigned scratch document from **Documents**. Verify the chart and rows, then use the toolbar’s **Select Action** menu and choose **Delete**. SmartCare asks **Are you sure you want to delete this document for …?** Check the document before confirming. Afterwards, reopen **Documents** with the same filters and verify the intended row is gone. I reached this confirmation on `346580` and chose **Cancel**. The later [scratch tests](smartcare-exploration.md#interrupted-filing) confirmed deletion and readback on a separate disposable draft.
 
 ![Whole-document Delete confirmation with OK and Cancel buttons](images/smartcare/08-delete-document.png)
 
@@ -72,7 +72,7 @@ SmartCare permitted two **In Progress** Diagnosis Documents on `14815`. Both row
 
 3. To abandon your own pending edits, close the editor. At **Do you want to save the current data?**, **No** discards the pending edits, **Yes** saves them, and **Cancel** returns to the editor. Reopen the saved document and check the rows after discarding.
 
-**Verified recovery drill.** I inserted `F41.1` into `346580` without pressing **Save**. The briefcase showed one pending item, and a browser reload restored the editor with the pending row and badge intact. I removed the pending row, closed the editor, chose **No**, and reopened `346580`. Its saved list still contained only `F33.1`, and the pending count was zero. Recovery after a full session expiry or during an in-flight save remains untested.
+**Verified recovery drill.** I inserted `F41.1` into `346580` without pressing **Save**. The briefcase showed one pending item, and a browser reload restored the editor with the pending row and badge intact. I removed the pending row, closed the editor, chose **No**, and reopened `346580`. Its saved list still contained only `F33.1`, and the pending count was zero. Later training trials exercised SmartCare's expiry path, lost save responses, and a stale save from a second browser context. [Shared-session findings](smartcare-exploration.md#working-alongside-a-clinician)
 
 ![Unsaved Changes briefcase showing a pending Diagnosis Document on the scratch chart](images/smartcare/09-unsaved-changes.png)
 
@@ -80,7 +80,7 @@ SmartCare permitted two **In Progress** Diagnosis Documents on `14815`. Both row
 
 ## Assignment charts reviewed
 
-These were the read-only observations before automated filing. See the [filing results](smartcare-exploration.md#implementation-results) for the later A–D runs.
+These were the read-only observations before automated filing. See the [filing results](smartcare-exploration.md#assignment-runs) for the later A–D runs.
 
 | Client | What the portal showed | What to do when filing |
 | --- | --- | --- |

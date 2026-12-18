@@ -57,13 +57,24 @@ function openTab(t, globals, timestamp = "training-tab") {
     hiddenInput("BrowserWindowTimeStamp", timestamp), { url: location.href }).window;
   t.after(() => window.close());
   const tab = vm.createContext({
-    location, URL, URLSearchParams, AbortSignal, Blob, TextEncoder, crypto: webcrypto,
+    location, URL, URLSearchParams, AbortSignal, Blob, TextEncoder, performance, crypto: webcrypto,
     document: window.document, DOMParser: window.DOMParser, XMLSerializer: window.XMLSerializer,
     localStorage: window.localStorage,
     ...globals,
   });
   for (const script of scripts) script.runInContext(tab);
   return tab;
+}
+
+function loadPanel(tab) {
+  const filename = resolve(__dirname, "../../dist/smartcare.js");
+  new vm.Script(readFileSync(filename, "utf8"), { filename }).runInContext(tab);
+  const panel = tab.document.getElementById("psyrin-smartcare-panel").shadowRoot;
+  const dialog = panel.querySelector("dialog");
+  // JSDOM has no dialog top layer. Track the modal lifecycle in the fixture.
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  return panel;
 }
 
 function parseDiagnosisRow(tab, form) {
@@ -87,4 +98,4 @@ function parseDiagnosisRow(tab, form) {
   };
 }
 
-module.exports = { openTab, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow };
+module.exports = { openTab, loadPanel, hiddenInput, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow };

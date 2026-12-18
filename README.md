@@ -1,60 +1,55 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# SmartCare diagnosis filing
 
-# psyrin
+File an unsigned Diagnosis Document in the SmartCare training portal from a JSON file. See the [assignment brief](docs/instructions.md) and the [findings from the training runs](docs/smartcare-exploration.md).
 
-Starter repository for the SmartCare diagnosis-filing take-home assignment. The [assignment brief](docs/sandbox-user-d.pdf) contains the requirements and deliverables. The sandbox login and one-time password link are available in the original handout.
+## Run the filing script
 
-## SmartCare manual walkthrough
-
-The [illustrated workflow](docs/smartcare-manual-workflow.md) covers finding a chart, checking existing documents, filing and validating a draft, and recovering a pending edit.
-
-## SmartCare readback
-
-Build the [TypeScript readback probe](scripts/smartcare-readback.ts) with `npm ci` followed by `npm run build`. Open the target chart in the signed-in training portal and paste `dist/smartcare-readback.js` into the browser console. It uses the browser's current session to read the Documents list and the stored rows for an In Progress Diagnosis Document.
-
-```js
-await smartCareReadback({ clientId: "14815" });
-await smartCareReadback({ clientId: "14815", documentId: "346567" });
-```
-
-Pass a `diagnoses` array from the assignment input along with the document ID to get `verified` or `mismatch`. The list is the result SmartCare returned for that request. A missing row alone does not establish that no draft exists.
-
-The [scratch-client findings](docs/smartcare-exploration.md) describe the save sequence and what to check when a run is interrupted.
-
-## File a Diagnosis Document
-
-The filing script runs in the signed-in SmartCare training tab so it can make direct HTTP requests with the current browser session and chart context. Use a Chromium browser with Web Locks support to prevent overlapping runs for the same chart in that browser profile.
+Use Node.js 24 and a Chromium browser with Web Locks support. The script runs in the original signed-in SmartCare tab to reuse its authenticated session and chart context. It files over HTTP, using the requests SmartCare uses for staging, validation, saving, and readback.
 
 1. Run `npm ci` and `npm run build` from the repository root.
-2. Sign in to the SmartCare training portal, open the chart for the input's `clientId`, and review any Flag Alert.
-3. Paste the contents of `dist/smartcare-readback.js`, `dist/smartcare-preflight.js`, and `dist/smartcare-file.js` into the console in that order.
-4. Run `await smartCareFile()` and choose a JSON file in the [assignment input format](docs/instructions.md). You can also pass a `File` or a JSON `Blob` as the argument. Use `await smartCarePreflight()` to review the catalog and any existing drafts before filing.
+2. Sign in to the training portal using the sandbox credentials from the handout. Open the intended client chart and review any Flag Alert.
+3. Paste the contents of `dist/smartcare.js` into that tab's developer console. The build combines the TypeScript sources in [scripts](scripts/) into one browser script.
+4. Choose the JSON file in the panel, confirm the chart review, and select **File unsigned draft**. The overlay blocks interaction with the current page until the result is ready. After a verified result, the clinician can open, review, and sign the draft in SmartCare.
 
-The JSON contains `clientId` as a string of digits and a nonempty `diagnoses` array in document order. Each diagnosis supplies `icd10` and `type`. Omit `severity` to leave it blank in SmartCare.
+Save this example as a JSON file for client A.
 
-- `filed` returns the independently verified In Progress document ID. `already_filed` confirms the same validated draft is the only In Progress Diagnosis Document on an identical rerun. For client A, use `await smartCareReadback({ clientId: "14824", allDates: true })` to check the Documents list and count.
-- `filing_blocked` with a `matchingDocumentId` means the existing draft has the requested rows and unsigned validation evidence for that stored version is unavailable. The result also reports any pending work found. The script leaves the draft and any pending work intact.
-- `input_cancelled` means the file picker was dismissed. Invalid input, an unresolved catalog mapping, a session or chart problem, and a draft conflict each stop the filing. `filing_failed` means the script confirmed restoration of the starting state.
-- `recovery_required` means the run could not safely confirm or restore the result. Reopen the correct chart in the same signed-in browser profile, where the filing attempt is recorded, and inspect Documents and Unsaved Changes. A corrected retry can restore a verified unfinished saved draft. If Unsaved Changes shows a recorded autosave, the list can confirm its ID only. The script preserves the item and journal for operator review.
-- Changed input for a verified filing returns `draft_conflict` with the recorded document ID and the reason the correction stopped. In-place correction requires proof that a saved edit can be reversed on the same draft.
-
-### Client A evidence
-
-The recorded training-portal run left client `14824` with validated, unsigned Diagnosis Document `346618` in In Progress status. The identical rerun returned `already_filed` for the same ID, and the all-date list showed one Diagnosis Document. [Training findings](docs/smartcare-exploration.md)
-
-`npm test` exercises clean creation and the identical rerun with A's standard JSON against simulated SmartCare HTTP responses. It checks the stored client, document ID, version, status, validation response, and exact ordered rows. [Filing tests](tests/smartcare-filing.test.cjs)
-
-## Development setup
-
-This repository uses the dev-kit `minimal` profile. After cloning, run the following from the repository root.
-
-```sh
-git submodule update --init
-./docs/github/dev-kit/bin/dev-kit doctor
-make setup
-make verify
+```json
+{
+  "clientId": "14824",
+  "diagnoses": [
+    { "icd10": "F33.1", "type": "Primary", "severity": "Medium" },
+    { "icd10": "F41.1", "type": "Additional" },
+    { "icd10": "Z59.00", "type": "Provisional" }
+  ]
+}
 ```
 
-`make setup` installs the root TypeScript package from its lockfile. `make verify` runs its typecheck and simulated HTTP tests, which you can also run with `npm run typecheck` and `npm test`.
+Keep `clientId` a string and list diagnoses in document order. Omit `severity` to leave it blank.
 
-Created in [T3 Code](https://t3.codes).
+## Call filing from TypeScript
+
+`npm run build` compiles the TypeScript API to `dist/smartcare-api.mjs` and `dist/smartcare-core.js` for the browser. Keep `dist/smartcare-api.d.mts` alongside the API module when compiling your TypeScript integration. The compiled caller runs in the original signed-in SmartCare training tab, with the intended chart open and any Flag Alert reviewed. This example assumes `dist/` is next to your caller.
+
+```ts
+import { fileDiagnosisDraft, type SmartCareFilingInput } from "./dist/smartcare-api.mjs";
+
+export async function fileReviewedDiagnoses(reviewedOutput: SmartCareFilingInput) {
+  return fileDiagnosisDraft(reviewedOutput);
+}
+```
+
+Pass the same `{ clientId, diagnoses }` object as the JSON example above. The call reads that object directly and resolves to the filing result. Use `status` to decide how to proceed. Both `filed` and `already_filed` include the verified `documentId`. A changed input can include `checkpointChanges`, and `recovery_required` includes a `reason` and may include `pendingReviewId` for clinician review.
+
+An optional second argument accepts `onTiming` for progress and request timings. After a clinician has verified and discarded the pending item described under [Verify the result](#verify-the-result), pass `confirmedDiscardedPendingId` with the reported ID on the corrected retry. A server-side workflow can hand the diagnosis object to its browser integration to make the call using the clinician's SmartCare session.
+
+## Verify the result
+
+- `filed` reports the ID of a validated In Progress draft after independent readback. `already_filed` confirms the same draft on an identical rerun with its recorded filing checkpoint. In training, client A filed document `346618` and the identical rerun returned the same ID. [Assignment results](docs/smartcare-exploration.md#assignment-runs)
+- `filing_blocked` or `draft_conflict` can mean there is existing pending work, a conflicting draft, or an exact draft whose validation evidence is unavailable in this profile. Review the current Documents and Unsaved Changes lists.
+- `recovery_required` means the outcome needs review. Use the same browser profile and correct chart to retain the filing checkpoint. For an identified pending item, compare the chart and ordered rows with the original input before discarding it. After an uncertain save, the result can show visible document and pending IDs for inspection. [Manual recovery steps](docs/smartcare-manual-workflow.md#6-recover-from-a-lost-session-stalled-save-or-interrupted-edit)
+
+The bundle exposes `smartCareOpenPanel()` to reopen the panel, `smartCarePreflight()` for read-only checks, and `smartCareFile(file)` for a `File` or JSON `Blob`. Use `smartCareReadback({ clientId: "14824", allDates: true })` to verify the all-date list. Add a `documentId` and the input's `diagnoses` to compare the stored rows.
+
+## Local checks
+
+Run `npm run typecheck` and `npm test` to check the TypeScript and run the simulated HTTP tests. In a Git checkout, `make verify` runs those checks and `make submission` adds the build and security scans. The [findings](docs/smartcare-exploration.md) mark which outcomes were observed in the training portal or in simulation.

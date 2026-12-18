@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, metadata, documentGrid, editor, parseDiagnosisRow } = require("./helpers/smartcare-browser.cjs");
+const { openTab, loadPanel, metadata, documentGrid, editor, parseDiagnosisRow } = require("./helpers/smartcare-browser.cjs");
 
 const clientId = "14824";
 const documentId = "91001";
@@ -201,6 +201,128 @@ test("client A gets one validated unsigned Diagnosis Document and an identical r
   assert.deepEqual(await smartCare.list(), firstList);
   assert.deepEqual(await smartCare.read(), expectedRead);
   assert.deepEqual(await smartCare.pending(), { UnsavedChangeId: 0, UnsavedChangeHTML: "" });
+});
+
+test("the browser module files diagnosis objects and returns results without opening filing UI", async t => {
+  const smartCare = simulateSmartCare(t);
+  const tab = smartCare.browser;
+  const browserGlobals = [
+    "location", "document", "DOMParser", "XMLSerializer", "navigator", "localStorage", "fetch",
+    "ClientID", "CurrentClientName", "CurrentHistoryId", "globalBannerTabIndex", "ApplicationLoggedInUserID",
+  ];
+  const runtimeGlobals = [
+    "smartCareReadback", "smartCarePrepare", "smartCarePreflight", "smartCareInspectDrafts", "smartCareFile",
+    "smartCareFileDiagnosisDraft",
+  ];
+  for (const key of [...browserGlobals, ...runtimeGlobals]) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => {
+      if (before) Object.defineProperty(globalThis, key, before);
+      else delete globalThis[key];
+    });
+  }
+
+  const { fileDiagnosisDraft } = await import("../dist/smartcare-api.mjs");
+  assert.equal((await fileDiagnosisDraft({ clientId, diagnoses })).status, "preflight_failed");
+  for (const key of browserGlobals) {
+    Object.defineProperty(globalThis, key, { configurable: true, get: () => tab[key] });
+  }
+
+  assert.equal((await fileDiagnosisDraft(undefined)).status, "invalid_input");
+  assert.equal((await fileDiagnosisDraft({ clientId, diagnoses: Array(1) })).status, "invalid_input");
+  assert.equal((await fileDiagnosisDraft({ clientId: "14825", diagnoses })).status, "wrong_client");
+  assert.deepEqual(smartCare.timeline, []);
+
+  const first = await fileDiagnosisDraft({ clientId, diagnoses });
+  assert.deepEqual(first, { status: "filed", clientId, documentId });
+  assert.deepEqual((await smartCare.read()).diagnoses, expectedRows);
+  const repeatStart = smartCare.timeline.length;
+  assert.deepEqual(await fileDiagnosisDraft({ clientId, diagnoses }), { status: "already_filed", clientId, documentId });
+  const changed = await fileDiagnosisDraft({ clientId, diagnoses: diagnoses.slice(0, 2) });
+  assert.equal(changed.status, "draft_conflict");
+  assert.deepEqual(changed.documentIds, [documentId]);
+  assert.match(changed.checkpointChanges[0], /Removed Z59\.00/);
+  assert.ok(smartCare.timeline.slice(repeatStart).every(event => !event.write));
+  assert.equal(tab.document.querySelector("#psyrin-smartcare-panel, #psyrin-checkpoint-warning"), null);
+});
+
+test("filing and a zero-write rerun report their own request counts and elapsed times", async t => {
+  const smartCare = simulateSmartCare(t);
+  for (const expectedStatus of ["filed", "already_filed"]) {
+    const phases = [];
+    const before = smartCare.timeline.length;
+    let timing;
+    const result = await smartCare.browser.smartCareFile(diagnosisFile, {
+      onTiming(snapshot) {
+        phases.push(snapshot.phase);
+        timing = snapshot;
+      },
+    });
+
+    assert.equal(result.status, expectedStatus);
+    assert.equal(timing.finished, true);
+    assert.ok(timing.elapsedMs > 0);
+    const requests = smartCare.timeline.slice(before);
+    assert.equal(timing.requests.reduce((sum, request) => sum + request.count, 0), requests.length);
+    assert.equal(requests.length, expectedStatus === "filed" ? 26 : 16);
+    assert.ok(timing.requests.every(request => request.elapsedMs >= 0));
+    assert.ok(phases.includes("verify"));
+    assert.ok(timing.phases.some(phase => phase.phase === "verify" && phase.elapsedMs > 0));
+    assert.equal(phases.includes("save"), expectedStatus === "filed");
+    assert.equal(timing.requests.some(request => request.operation === "Documents.aspx · update"), expectedStatus === "filed");
+  }
+});
+
+test("the bundled panel keeps the filing modal open until the verified result and timing are ready", { timeout: 5000 }, async t => {
+  const smartCare = simulateSmartCare(t);
+  const panel = loadPanel(smartCare.browser);
+  smartCare.browser.smartCareOpenPanel();
+
+  const hosts = smartCare.browser.document.querySelectorAll("#psyrin-smartcare-panel");
+  assert.equal(hosts.length, 1);
+  const file = panel.querySelector('input[type="file"]');
+  const approval = panel.querySelector("#chart-reviewed");
+  const button = panel.querySelector('button[type="submit"]');
+  const window = file.ownerDocument.defaultView;
+
+  Object.defineProperty(file, "files", { value: [diagnosisFile] });
+  file.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(button.disabled, true);
+  approval.checked = true;
+  approval.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(button.disabled, false);
+  assert.equal(smartCare.timeline.length, 0);
+
+  smartCare.browser.globalBannerTabIndex = 3;
+  button.form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+  assert.equal(approval.checked, false);
+  assert.equal(smartCare.timeline.length, 0);
+  approval.checked = true;
+  approval.dispatchEvent(new window.Event("change", { bubbles: true }));
+
+  const status = panel.querySelector("#run-status");
+  const progress = panel.querySelector("dialog");
+  const finished = new Promise(resolve => {
+    const observer = new window.MutationObserver(() => {
+      if (status.hidden) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(status, { childList: true, subtree: true });
+  });
+  assert.equal(progress.open, false);
+  button.form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+  assert.equal(progress.open, true);
+  assert.match(progress.textContent, /Check input and catalog/);
+  assert.equal(button.disabled, true);
+  assert.equal(progress.dispatchEvent(new window.Event("cancel", { cancelable: true })), false);
+  await finished;
+  assert.equal(progress.open, false);
+  assert.equal(panel.activeElement, status);
+  assert.match(status.textContent, /Filed.*91001/);
+  assert.match(panel.textContent, /26 HTTP requests/);
+  assert.match(panel.textContent, /Verify saved draft/);
+  assert.equal((await smartCare.read()).status, "verified");
 });
 
 test("an existing exact draft without attributable validation blocks filing and stays intact", async t => {

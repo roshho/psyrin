@@ -1,15 +1,7 @@
-type SmartCarePreflightResult =
-  | { status: "input_cancelled" | "invalid_input"; reason: string }
-  | { status: "preflight_failed"; clientId?: string; icd10?: string; reason: string }
-  | { status: "session_unavailable" | "wrong_client"; clientId: string; reason: string }
-  | { status: "draft_conflict"; clientId: string; documentIds: string[]; reason: string }
-  | { status: "catalog_no_match" | "catalog_ambiguous"; clientId: string; icd10: string; reason: string }
-  | { status: "filing_blocked"; clientId: string; matchingDocumentId?: string; reason: string };
+type SmartCarePreflightResult = import("./smartcare-api.mjs").SmartCarePreflightResult;
+type SmartCareFilingInput = import("./smartcare-api.mjs").SmartCareFilingInput;
 
-type SmartCareFilingInput = {
-  clientId: string;
-  diagnoses: SmartCareDiagnosisInput[];
-};
+type SmartCareFilingSource = { file: Blob | undefined } | { input: unknown };
 
 type SmartCareDraftInspection = SmartCarePreflightResult
   | { status: "no_draft" }
@@ -31,9 +23,11 @@ type SmartCarePreparedInput = SmartCareFilingInput & {
 };
 
 declare var smartCarePreflight: (file?: Blob) => Promise<SmartCarePreflightResult>;
-declare var smartCarePrepare: (file?: Blob) => Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
+declare var smartCarePrepare: (
+  source: SmartCareFilingSource, trace?: SmartCareTrace,
+) => Promise<SmartCarePreflightResult | SmartCarePreparedInput>;
 declare var smartCareInspectDrafts: (
-  input: SmartCareFilingInput, documents: SmartCareDocument[],
+  input: SmartCareFilingInput, documents: SmartCareDocument[], trace?: SmartCareTrace,
 ) => Promise<SmartCareDraftInspection>;
 
 var smartCareDiagnosisTypes = new Map([["Primary", 140], ["Additional", 142], ["Provisional", 141]]);
@@ -48,17 +42,20 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
     ["Z59.00", [74477, "105526001"]],
   ]);
 
-  globalThis.smartCarePrepare = async function smartCarePrepare(file) {
-    try {
-      file ??= await pickDiagnosisFile();
-    } catch {
-      return { status: "preflight_failed", reason: "Could not open the JSON file picker. Pass the selected File directly." };
-    }
-    if (!file) return { status: "input_cancelled", reason: "No diagnosis file was selected." };
-
+  globalThis.smartCarePrepare = async function smartCarePrepare(source, trace) {
     let input: SmartCareFilingInput;
     try {
-      input = parseFilingInput(JSON.parse(await file.text()));
+      if ("file" in source) {
+        let file: Blob | undefined;
+        try {
+          file = source.file ?? await pickDiagnosisFile();
+        } catch {
+          return { status: "preflight_failed", reason: "Could not open the JSON file picker. Pass the selected File directly." };
+        }
+        if (!file) return { status: "input_cancelled", reason: "No diagnosis file was selected." };
+        source = { input: JSON.parse(await file.text()) };
+      }
+      input = parseFilingInput(source.input);
     } catch (error) {
       const reason = error instanceof InvalidFilingInput ? error.message : "Use a readable JSON diagnosis file.";
       return { status: "invalid_input", reason };
@@ -71,10 +68,10 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
       }
 
       const context = smartCareContext();
-      const list = await globalThis.smartCareReadback({ clientId, allDates: true });
+      const list = await globalThis.smartCareReadback({ clientId, allDates: true }, trace);
       if (list.status !== "listed") return reportReadbackFailure(list, clientId);
 
-      const catalog = await checkCatalog(input, context);
+      const catalog = await checkCatalog(input, context, trace);
       if (!(catalog instanceof Map)) return catalog;
       return { status: "prepared", ...input, documents: list.documents, mappings: catalog };
     } catch (error) {
@@ -84,7 +81,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
   };
 
   globalThis.smartCarePreflight = async function smartCarePreflight(file) {
-    const prepared = await smartCarePrepare(file);
+    const prepared = await smartCarePrepare({ file });
     if (prepared.status !== "prepared") return prepared;
     const { clientId, documents } = prepared;
     try {
@@ -108,7 +105,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
     }
   };
 
-  globalThis.smartCareInspectDrafts = async function smartCareInspectDrafts({ clientId, diagnoses }, documents) {
+  globalThis.smartCareInspectDrafts = async function smartCareInspectDrafts({ clientId, diagnoses }, documents, trace) {
     const candidates = documents.filter(document => document.status === "In Progress");
     const draft = candidates[0];
     if (!draft) return { status: "no_draft" };
@@ -117,7 +114,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
       return { status: "draft_conflict", clientId, documentIds, reason: "Multiple In Progress drafts were returned." };
     }
 
-    const readback = await smartCareReadback({ clientId, documentId: draft.documentId, diagnoses, allDates: true });
+    const readback = await smartCareReadback({ clientId, documentId: draft.documentId, diagnoses, allDates: true }, trace);
     if (readback.status === "mismatch") {
       return { status: "draft_conflict", clientId, documentIds, reason: "The saved draft differs from the requested diagnoses." };
     }
@@ -137,7 +134,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
     if (!Array.isArray(value.diagnoses) || value.diagnoses.length === 0) {
       throw new InvalidFilingInput("Provide at least one diagnosis in the diagnoses array.");
     }
-    const diagnoses = value.diagnoses.map((row: unknown, index: number) => {
+    const diagnoses = Array.from(value.diagnoses, (row: unknown, index) => {
       if (!isJsonObject(row) || typeof row.icd10 !== "string" || typeof row.type !== "string") {
         throw new InvalidFilingInput(`Diagnosis ${index + 1} needs an ICD-10 code and a type.`);
       }
@@ -164,7 +161,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
 
   async function checkCatalog(
     { clientId, diagnoses }: SmartCareFilingInput,
-    context: ReturnType<typeof smartCareContext>,
+    context: ReturnType<typeof smartCareContext>, trace?: SmartCareTrace,
   ): Promise<SmartCarePreflightResult | Map<string, SmartCareCatalogMapping>> {
     const mappings = new Map<string, SmartCareCatalogMapping>();
     const url = new URL(catalogPath, location.origin);
@@ -181,7 +178,7 @@ var smartCareDiagnosisSeverities = new Map<string, number | null>([["", null], [
       let json: unknown;
       try {
         const responseText = await smartCarePost(url, { requestParametersValues },
-          () => assertSmartCareContext(context, clientId, "catalog lookup"));
+          () => assertSmartCareContext(context, clientId, "catalog lookup"), { trace });
         json = JSON.parse(responseText);
       } catch (error) {
         if (error instanceof SmartCareContextError) throw error;

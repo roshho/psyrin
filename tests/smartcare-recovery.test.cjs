@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
+const { openTab, loadPanel, metadata, documentGrid, pendingEntry, editor, parseDiagnosisRow } =
   require("./helpers/smartcare-browser.cjs");
 
 const clientId = "14815";
@@ -11,6 +11,10 @@ const diagnoses = [
 ];
 const corrected = [diagnoses[0], diagnoses[2]];
 const signed = { documentId: "600", status: "Signed", version: "1" };
+const checkpointKey = `psyrin:filing:v1:1:${clientId}`;
+const writeOperations = new Set([
+  "new", "InsertCustomGrid", "DeleteCustomGrid", "Autosave", "update", "deletedocument", "DeleteUnsavedChangesById",
+]);
 const catalog = [
   ["F33.1", 69991, "16264901000119109"],
   ["F41.1", 70013, "191708009"],
@@ -47,8 +51,10 @@ function trainingFixture(t) {
       localStorage: {
         getItem: key => storage.get(key) ?? null,
         setItem(key, value) {
+          const attempt = JSON.parse(value);
+          fixture.beforeRecord?.(attempt);
           storage.set(key, value);
-          fixture.afterRecord?.(JSON.parse(value));
+          fixture.afterRecord?.(attempt);
         },
         removeItem: key => storage.delete(key),
       },
@@ -140,6 +146,191 @@ function trainingFixture(t) {
   return fixture;
 }
 
+const freshCheckpoint = {
+  baseline: JSON.stringify([[signed.documentId, signed.status, signed.version]]),
+  inputHash: "a".repeat(64),
+};
+
+for (const [description, raw] of [
+  ["broken JSON", "{"],
+  ["an empty string", ""],
+  ["JSON null", "null"],
+  ["JSON false", "false"],
+  ["a missing starting state", JSON.stringify({ inputHash: freshCheckpoint.inputHash })],
+  ["an invalid starting state", JSON.stringify({ ...freshCheckpoint, baseline: "null" })],
+  ["an invalid saved ID", JSON.stringify({ ...freshCheckpoint, documentId: "0" })],
+  ["an autosave receipt and an unconfirmed autosave", JSON.stringify({ ...freshCheckpoint, awaiting: "autosave", pendingId: "201" })],
+  ["a finished filing without validation evidence", JSON.stringify({ ...freshCheckpoint, documentId: "701", finished: true })],
+]) {
+  test(`filing preserves a damaged checkpoint containing ${description}`, async t => {
+    const fixture = trainingFixture(t);
+    fixture.storage.set(checkpointKey, raw);
+
+    const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+    assert.equal(result.status, "recovery_required");
+    assert.match(result.reason, /filing checkpoint/);
+    assert.deepEqual([...fixture.storage], [[checkpointKey, raw]]);
+    assert.deepEqual(fixture.events.filter(operation => writeOperations.has(operation)), []);
+    assert.deepEqual([...fixture.documents.values()], [signed]);
+    assert.equal(fixture.pending.size, 0);
+  });
+}
+
+test("filing stops when the browser will not allow it to read an existing checkpoint", async t => {
+  const fixture = trainingFixture(t);
+  const raw = JSON.stringify({ ...freshCheckpoint, awaiting: "autosave" });
+  fixture.storage.set(checkpointKey, raw);
+  const browser = fixture.tab();
+  browser.localStorage.getItem = () => {
+    throw new DOMException("Storage access denied.", "SecurityError");
+  };
+
+  const result = await browser.smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "recovery_required");
+  assert.match(result.reason, /filing checkpoint/);
+  assert.deepEqual([...fixture.storage], [[checkpointKey, raw]]);
+  assert.deepEqual(fixture.events.filter(operation => writeOperations.has(operation)), []);
+  assert.deepEqual([...fixture.documents.values()], [signed]);
+  assert.equal(fixture.pending.size, 0);
+});
+
+test("filing can retry after storage rejected the first checkpoint", async t => {
+  const fixture = trainingFixture(t);
+  fixture.beforeRecord = () => {
+    throw new DOMException("Storage quota exceeded.", "QuotaExceededError");
+  };
+  const browser = fixture.tab();
+
+  const result = await browser.smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "preflight_failed");
+  assert.match(result.reason, /filing checkpoint/);
+  assert.equal(fixture.storage.size, 0);
+  assert.deepEqual(fixture.events.filter(operation => writeOperations.has(operation)), []);
+  assert.deepEqual([...fixture.documents.values()], [signed]);
+  assert.equal(fixture.pending.size, 0);
+
+  delete fixture.beforeRecord;
+  const retry = await browser.smartCareFile(diagnosisFile(diagnoses));
+  assert.equal(retry.status, "filed");
+  const readback = await browser.smartCareReadback({ clientId, documentId: retry.documentId, diagnoses, allDates: true });
+  assert.equal(readback.status, "verified");
+  assert.deepEqual([...fixture.documents.keys()], [signed.documentId, retry.documentId]);
+  assert.equal(fixture.pending.size, 0);
+});
+
+for (const [description, phase, validationError] of [
+  ["autosave acknowledgement", "autosave"],
+  ["validated final save acknowledgement", "save"],
+  ["final save acknowledgement with a validation error", "save", "SmartCare rejected the diagnoses."],
+]) {
+  test(`filing stops if the browser cannot store the ${description}`, async t => {
+    const fixture = trainingFixture(t);
+    fixture.validationError = validationError;
+    const receivingAutosave = phase === "autosave";
+    let durableCheckpoint;
+    fixture.beforeRecord = attempt => {
+      const receipt = receivingAutosave ? attempt.pendingId : attempt.documentId;
+      if (!receipt) return;
+      durableCheckpoint = fixture.storage.get(checkpointKey);
+      throw new DOMException("Storage quota exceeded.", "QuotaExceededError");
+    };
+
+    const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+    assert.equal(result.status, "recovery_required");
+    assert.equal(result.documentId, undefined);
+    assert.equal(result.pendingReviewId, undefined);
+    assert.match(result.reason, /filing checkpoint/);
+    const checkpoint = JSON.parse(durableCheckpoint);
+    assert.equal(checkpoint.awaiting, phase);
+    assert.equal(checkpoint.pendingId, receivingAutosave ? undefined : "201");
+    assert.equal(checkpoint.documentId, undefined);
+    assert.equal(fixture.events.at(-1), receivingAutosave ? "Autosave" : "update");
+    assert.deepEqual([...fixture.storage], [[checkpointKey, durableCheckpoint]]);
+    const documents = structuredClone([...fixture.documents.values()]);
+    const pending = structuredClone([...fixture.pending.values()]);
+    assert.deepEqual(documents.map(document => document.documentId), receivingAutosave ? ["600"] : ["600", "701"]);
+    assert.deepEqual(pending.map(item => item.id), receivingAutosave ? ["201"] : []);
+
+    delete fixture.beforeRecord;
+    const reopened = fixture.tab();
+    const beforeRetry = fixture.events.length;
+    for (const rows of [diagnoses, corrected]) {
+      const retried = await reopened.smartCareFile(diagnosisFile(rows));
+      assert.equal(retried.status, "recovery_required");
+      assert.match(retried.reason, receivingAutosave ? /no verified SmartCare pending item ID/ : /without a confirmed outcome/);
+    }
+    assert.deepEqual(fixture.events.slice(beforeRetry).filter(operation => writeOperations.has(operation)), []);
+    assert.deepEqual([...fixture.storage], [[checkpointKey, durableCheckpoint]]);
+    assert.deepEqual([...fixture.documents.values()], documents);
+    assert.deepEqual([...fixture.pending.values()], pending);
+    if (!receivingAutosave) {
+      const readback = await reopened.smartCareReadback({ clientId, documentId: "701", diagnoses, allDates: true });
+      assert.equal(readback.status, "verified");
+    }
+  });
+}
+
+test("a saved legacy checkpoint works without row details or a version when SmartCare confirms the draft", async t => {
+  const fixture = trainingFixture(t);
+  const browser = fixture.tab();
+  const filed = await browser.smartCareFile(diagnosisFile(diagnoses));
+  assert.equal(filed.status, "filed");
+  const checkpoint = JSON.parse(fixture.storage.get(checkpointKey));
+  delete checkpoint.diagnosisRows;
+  delete checkpoint.documentVersion;
+  fixture.storage.set(checkpointKey, JSON.stringify(checkpoint));
+  const writes = fixture.events.filter(operation => writeOperations.has(operation));
+
+  const rerun = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(rerun.status, "already_filed");
+  assert.equal(rerun.documentId, filed.documentId);
+  assert.deepEqual(fixture.events.filter(operation => writeOperations.has(operation)), writes);
+  assert.deepEqual([...fixture.documents.keys()], [signed.documentId, filed.documentId]);
+  assert.equal(fixture.pending.size, 0);
+});
+
+test("a pending-only legacy restoration proceeds after SmartCare confirms the item is absent", async t => {
+  const fixture = trainingFixture(t);
+  fixture.afterRecord = attempt => {
+    if (attempt.pendingId) fixture.replaceSession();
+  };
+  const interrupted = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+  assert.equal(interrupted.status, "recovery_required");
+  delete fixture.afterRecord;
+  const checkpoint = JSON.parse(fixture.storage.get(checkpointKey));
+  checkpoint.restoring = true;
+  delete checkpoint.diagnosisRows;
+  const legacyCheckpoint = JSON.stringify(checkpoint);
+  fixture.storage.set(checkpointKey, legacyCheckpoint);
+
+  const reopened = fixture.tab();
+  const events = fixture.events.length;
+  const blocked = await reopened.smartCareFile(diagnosisFile(corrected));
+
+  assert.equal(blocked.status, "recovery_required");
+  assert.equal(blocked.pendingReviewId, checkpoint.pendingId);
+  assert.deepEqual([...fixture.storage], [[checkpointKey, legacyCheckpoint]]);
+  assert.deepEqual([...fixture.pending.keys()], [checkpoint.pendingId]);
+  assert.deepEqual(fixture.events.slice(events).filter(operation => writeOperations.has(operation)), []);
+
+  // The earlier script recorded restoration before sending its discard request.
+  fixture.pending.delete(checkpoint.pendingId);
+  const retried = await reopened.smartCareFile(diagnosisFile(corrected));
+  assert.equal(retried.status, "filed");
+  const readback = await reopened.smartCareReadback({
+    clientId, documentId: retried.documentId, diagnoses: corrected, allDates: true,
+  });
+  assert.equal(readback.status, "verified");
+  assert.deepEqual([...fixture.documents.keys()], [signed.documentId, retried.documentId]);
+  assert.equal(fixture.pending.size, 0);
+  assert.equal(fixture.events.includes("DeleteUnsavedChangesById"), false);
+});
+
 async function leaveRecordedSave(fixture) {
   fixture.afterRecord = attempt => {
     if (attempt.documentId && !attempt.finished) fixture.replaceSession();
@@ -149,6 +340,29 @@ async function leaveRecordedSave(fixture) {
   assert.equal(interrupted.documentId, "701");
   delete fixture.afterRecord;
 }
+
+test("a final save receipt survives a context change before readback", async t => {
+  const fixture = trainingFixture(t);
+  fixture.afterResponse = operation => {
+    if (operation === "update") fixture.replaceSession();
+  };
+
+  const interrupted = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(interrupted.status, "recovery_required");
+  assert.equal(interrupted.documentId, "701");
+  assert.equal(fixture.events.at(-1), "update");
+  delete fixture.afterResponse;
+  const browser = fixture.tab();
+  const retry = await browser.smartCareFile(diagnosisFile(corrected));
+
+  assert.equal(retry.status, "filed");
+  assert.equal(retry.documentId, "702");
+  const stored = await browser.smartCareReadback({ clientId, documentId: retry.documentId, diagnoses: corrected, allDates: true });
+  assert.equal(stored.status, "verified");
+  assert.deepEqual([...fixture.documents.keys()], [signed.documentId, retry.documentId]);
+  assert.equal(fixture.pending.size, 0);
+});
 
 test("an unconfirmed final save preserves the draft on identical and corrected retries", async t => {
   const fixture = trainingFixture(t);
@@ -179,6 +393,8 @@ test("an unconfirmed final save preserves the draft on identical and corrected r
   assert.equal(identical.status, "recovery_required");
   assert.equal(identical.documentId, undefined);
   assert.match(identical.reason, /evidence linking the saved document to this filing attempt/);
+  assert.match(identical.reason, /New or changed Diagnosis Document entries: 701 \(In Progress, version 1\)/);
+  assert.match(identical.reason, /Unsaved Changes items on this chart: none/);
   assert.deepEqual([...fixture.storage.entries()], recorded);
   assert.equal(fixture.pending.size, 0);
 
@@ -190,6 +406,7 @@ test("an unconfirmed final save preserves the draft on identical and corrected r
   assert.equal(retry.status, "recovery_required");
   assert.equal(retry.documentId, undefined);
   assert.match(retry.reason, /evidence linking the saved document to this filing attempt/);
+  assert.match(retry.reason, /Unsaved Changes items on this chart: 81/);
   assert.deepEqual([...fixture.storage.entries()], recorded);
   assert.deepEqual([...fixture.pending.values()], [unrelated]);
   const stored = await browser.smartCareReadback(readbackInput);
@@ -220,6 +437,33 @@ test("retry preserves the saved draft if clinician pending work appears during i
   assert.deepEqual([...fixture.pending.keys()], ["81"]);
   assert.equal(fixture.events.includes("deletedocument"), false);
 });
+
+for (const rerun of [false, true]) {
+  test(`a ${rerun ? "rerun" : "fresh filing"} stops if the saved rows change during its final pending-work check`, async t => {
+    const fixture = trainingFixture(t);
+    const browser = fixture.tab();
+    if (rerun) assert.equal((await browser.smartCareFile(diagnosisFile(diagnoses))).status, "filed");
+    const requestStart = fixture.events.length;
+    fixture.afterResponse = operation => {
+      if (operation === "GetUnsavedChangesList" && fixture.events.slice(requestStart).includes("editor")) {
+        fixture.documents.get("701").rows[0].severity = "High";
+        delete fixture.afterResponse;
+      }
+    };
+
+    const result = await browser.smartCareFile(diagnosisFile(diagnoses));
+
+    assert.equal(result.status, "recovery_required");
+    assert.equal(result.documentId, "701");
+    assert.match(result.reason, /ordered diagnosis rows differ/);
+    assert.equal(fixture.documents.get("701").version, "1");
+    assert.equal(fixture.documents.get("701").rows[0].severity, "High");
+    assert.equal(Boolean(JSON.parse(fixture.storage.get(checkpointKey)).finished), rerun);
+    const requests = fixture.events.slice(requestStart);
+    const finalPendingRead = requests.lastIndexOf("GetUnsavedChangesList");
+    assert.deepEqual(requests.slice(finalPendingRead + 1).filter(operation => writeOperations.has(operation)), []);
+  });
+}
 
 test("an authentication failure during saved-draft readback leaves the attempt available to retry", async t => {
   const fixture = trainingFixture(t);
@@ -498,6 +742,9 @@ test("a corrected retry preserves a pending draft after the autosave response is
   assert.equal(attempt.awaiting, "autosave");
   assert.equal(attempt.pendingId, undefined);
   assert.equal(attempt.documentId, undefined);
+  assert.deepEqual(attempt.diagnosisRows, [
+    ["F33.1", "Primary", "Medium"], ["F41.1", "Additional", ""], ["Z59.00", "Provisional", ""],
+  ]);
   assert.equal(fixture.events.includes("update"), false);
   const pending = structuredClone([...fixture.pending.values()]);
   assert.deepEqual(pending, [{
@@ -510,16 +757,72 @@ test("a corrected retry preserves a pending draft after the autosave response is
 
   const reopened = fixture.tab();
   const eventCount = fixture.events.length;
+  const identical = await reopened.smartCareFile(diagnosisFile(diagnoses));
+  assert.equal(identical.status, "recovery_required");
+  assert.equal(reopened.document.querySelector("dialog"), null);
+
   const retry = await reopened.smartCareFile(diagnosisFile(corrected));
 
   assert.equal(retry.status, "recovery_required");
   assert.match(retry.reason, /autosave.*pending item ID/i);
+  assert.equal(retry.pendingReviewId, undefined);
+  assert.match(retry.reason, /New or changed Diagnosis Document entries: none/);
+  assert.match(retry.reason, /Unsaved Changes items on this chart: 201/);
+  const warning = reopened.document.querySelector("dialog[open]");
+  assert.match(warning.querySelector("h2").textContent, /differs from the filing checkpoint/);
+  assert.deepEqual(Array.from(warning.querySelectorAll("li"), item => item.textContent), ["Removed F41.1 (Additional)."]);
+  warning.querySelector("button").click();
+  assert.equal(reopened.document.querySelector("dialog"), null);
   assert.deepEqual([...fixture.storage], [[key, recorded]]);
   assert.deepEqual([...fixture.pending.values()], pending);
   const writes = ["new", "InsertCustomGrid", "Autosave", "DeleteUnsavedChangesById", "update", "deletedocument"];
   assert.deepEqual(fixture.events.slice(eventCount).filter(operation => writes.includes(operation)), []);
   const listed = await reopened.smartCareReadback({ clientId, allDates: true });
   assert.deepEqual(structuredClone(listed.documents), [signed]);
+
+  delete attempt.diagnosisRows;
+  const legacyCheckpoint = JSON.stringify(attempt);
+  fixture.storage.set(key, legacyCheckpoint);
+  const legacyRetry = await reopened.smartCareFile(diagnosisFile(corrected));
+  assert.equal(legacyRetry.status, "recovery_required");
+  assert.match(reopened.document.querySelector("dialog[open] li").textContent, /no verified row details/);
+  assert.deepEqual([...fixture.storage], [[key, legacyCheckpoint]]);
+  assert.deepEqual([...fixture.pending.values()], pending);
+  assert.deepEqual(fixture.events.slice(eventCount).filter(operation => writes.includes(operation)), []);
+});
+
+test("a verified older checkpoint warns about changed diagnoses and order using saved readback", async t => {
+  const fixture = trainingFixture(t);
+  const browser = fixture.tab();
+  const filed = await browser.smartCareFile(diagnosisFile(corrected));
+  assert.equal(filed.status, "filed");
+  const [[key, recorded]] = fixture.storage;
+  const attempt = JSON.parse(recorded);
+  delete attempt.diagnosisRows;
+  fixture.storage.set(key, JSON.stringify(attempt));
+  const checkpoint = [...fixture.storage];
+  const documents = structuredClone([...fixture.documents]);
+  const events = fixture.events.length;
+
+  const changed = await browser.smartCareFile(diagnosisFile([
+    { ...diagnoses[0], severity: "High" }, diagnoses[1], diagnoses[2],
+  ]));
+  assert.equal(changed.status, "draft_conflict");
+  assert.deepEqual(Array.from(browser.document.querySelectorAll("dialog[open] li"), item => item.textContent), [
+    "F33.1 changed from Primary with Medium severity to Primary with High severity.",
+    "Added F41.1 (Additional).",
+  ]);
+
+  const reordered = await browser.smartCareFile(diagnosisFile([...corrected].reverse()));
+  assert.equal(reordered.status, "draft_conflict");
+  assert.deepEqual(Array.from(browser.document.querySelectorAll("dialog[open] li"), item => item.textContent), [
+    "Diagnosis order changed from F33.1, Z59.00 to Z59.00, F33.1.",
+  ]);
+  assert.deepEqual([...fixture.storage], checkpoint);
+  assert.deepEqual([...fixture.documents], documents);
+  assert.equal(fixture.pending.size, 0);
+  const writes = ["new", "InsertCustomGrid", "Autosave", "DeleteUnsavedChangesById", "update", "deletedocument"];
+  assert.deepEqual(fixture.events.slice(events).filter(operation => writes.includes(operation)), []);
 });
 
 test("a corrected retry stops when the recorded autosave is missing from Unsaved Changes", async t => {
@@ -540,6 +843,89 @@ test("a corrected retry stops when the recorded autosave is missing from Unsaved
   assert.deepEqual([...fixture.pending.keys()], ["201"]);
   const listed = await browser.smartCareReadback({ clientId, allDates: true });
   assert.deepEqual(structuredClone(listed.documents), [signed]);
+});
+
+test("a corrected retry files after the operator discards the recorded pending item", async t => {
+  const fixture = trainingFixture(t);
+  fixture.afterRecord = attempt => {
+    if (attempt.pendingId) fixture.replaceSession();
+  };
+  await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+  delete fixture.afterRecord;
+  const browser = fixture.tab();
+  const input = diagnosisFile(corrected);
+  const review = await browser.smartCareFile(input);
+  assert.equal(review.status, "recovery_required");
+  assert.equal(review.pendingReviewId, "201");
+
+  const options = { confirmedDiscardedPendingId: review.pendingReviewId };
+  const stillPending = await browser.smartCareFile(input, options);
+  assert.equal(stillPending.status, "recovery_required");
+  assert.equal(fixture.pending.size, 1);
+
+  fixture.pending.delete(review.pendingReviewId); // The operator discards the item in SmartCare.
+  const unconfirmed = await browser.smartCareFile(input, { confirmedDiscardedPendingId: "999" });
+  assert.equal(unconfirmed.status, "recovery_required");
+
+  const unrelated = { id: "81", client: clientId, screen: "978", documentId: "0" };
+  fixture.pending.set(unrelated.id, unrelated);
+  const blocked = await browser.smartCareFile(input, options);
+  assert.equal(blocked.status, "recovery_required");
+  assert.deepEqual([...fixture.pending.values()], [unrelated]);
+  fixture.pending.delete(unrelated.id);
+
+  const retry = await browser.smartCareFile(input, options);
+
+  assert.equal(retry.status, "filed");
+  const stored = await browser.smartCareReadback({ clientId, documentId: retry.documentId, diagnoses: corrected, allDates: true });
+  assert.equal(stored.status, "verified");
+  assert.deepEqual([...fixture.documents.keys()], [signed.documentId, retry.documentId]);
+  assert.equal(fixture.pending.size, 0);
+  assert.equal(fixture.events.includes("DeleteUnsavedChangesById"), false);
+});
+
+test("the panel keeps pending review available when the operator returns from the editor", { timeout: 5000 }, async t => {
+  const fixture = trainingFixture(t);
+  fixture.afterRecord = attempt => {
+    if (attempt.pendingId) fixture.replaceSession();
+  };
+  await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+  delete fixture.afterRecord;
+  const browser = fixture.tab();
+  const panel = loadPanel(browser);
+  const form = panel.querySelector("form");
+  const file = panel.querySelector('input[type="file"]');
+  const approval = panel.querySelector("#chart-reviewed");
+  const recovery = panel.querySelector("#recovery");
+  const window = form.ownerDocument.defaultView;
+  Object.defineProperty(file, "files", { value: [diagnosisFile(corrected)] });
+  approval.checked = true;
+
+  const available = new Promise(resolve => {
+    const observer = new window.MutationObserver(() => {
+      if (recovery.hidden) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(recovery, { attributes: true, attributeFilter: ["hidden"] });
+  });
+  form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await available;
+  assert.equal(panel.querySelector("dialog").open, false);
+  assert.match(panel.querySelector("#run-status").textContent, /Recovery required/);
+  const changes = panel.querySelector("#checkpoint-changes");
+  assert.equal(changes.hidden, false);
+  assert.match(changes.textContent, /Removed F41\.1/);
+  assert.match(recovery.textContent, /201/);
+
+  fixture.pending.delete("201");
+  browser.CurrentHistoryId = "3";
+  browser.globalBannerTabIndex = "1";
+  form.dispatchEvent(new window.Event("change"));
+
+  assert.equal(approval.checked, false);
+  assert.equal(recovery.hidden, false);
+  assert.equal(panel.querySelector("#discard-confirmed").checked, false);
 });
 
 test("an explicit validation rejection with no saved draft or remaining autosave confirms the starting state", async t => {
@@ -580,4 +966,133 @@ test("a retry can finish restoration after the session drops during deletion of 
   const stored = await browser.smartCareReadback({ clientId, documentId: "702", diagnoses, allDates: true });
   assert.equal(stored.status, "verified");
   assert.equal(fixture.pending.size, 0);
+});
+
+for (const change of ["version", "diagnoses"]) {
+  test(`recovery preserves a draft whose ${change} changed during the Unsaved Changes read`, async t => {
+    const fixture = trainingFixture(t);
+    await leaveRecordedSave(fixture);
+    const browser = fixture.tab();
+    const journal = [...fixture.storage];
+    const firstRetryRequest = fixture.events.length;
+    const expectedRows = change === "version" ? diagnoses : [
+      { ...diagnoses[0], severity: "High" }, ...diagnoses.slice(1),
+    ];
+    fixture.afterResponse = operation => {
+      if (operation !== "GetUnsavedChangesList") return;
+      if (!fixture.events.slice(firstRetryRequest).includes("editor")) return;
+      const draft = fixture.documents.get("701");
+      if (change === "version") draft.version = "2";
+      else draft.rows[0].severity = "High";
+      delete fixture.afterResponse;
+    };
+
+    const result = await browser.smartCareFile(diagnosisFile(corrected));
+
+    assert.equal(result.status, "recovery_required");
+    assert.equal(result.documentId, "701");
+    assert.match(result.reason, change === "version" ? /version/ : /diagnosis rows/);
+    assert.deepEqual([...fixture.storage], journal);
+    assert.deepEqual(fixture.events.slice(firstRetryRequest).filter(operation => writeOperations.has(operation)), []);
+    const stored = await browser.smartCareReadback({ clientId, documentId: "701", diagnoses: expectedRows, allDates: true });
+    assert.equal(stored.status, "verified");
+    assert.equal(stored.document.version, change === "version" ? "2" : "1");
+    const listed = await browser.smartCareReadback({ clientId, allDates: true });
+    assert.deepEqual(structuredClone(listed.documents), [signed, structuredClone(stored.document)]);
+    assert.equal(fixture.pending.size, 0);
+  });
+}
+
+test("a corrected retry stops before deletion if another draft appears during the pending-work check", async t => {
+  const fixture = trainingFixture(t);
+  await leaveRecordedSave(fixture);
+  const journal = [...fixture.storage];
+  const requestStart = fixture.events.length;
+  const otherDraft = { documentId: "700", status: "In Progress", version: "1", rows: corrected };
+  fixture.afterResponse = operation => {
+    if (operation === "GetUnsavedChangesList") {
+      fixture.documents.set(otherDraft.documentId, otherDraft);
+      delete fixture.afterResponse;
+    }
+  };
+
+  const result = await fixture.tab().smartCareFile(diagnosisFile(corrected));
+
+  assert.equal(result.status, "recovery_required");
+  assert.match(result.reason, /differs from the recorded starting state/);
+  assert.deepEqual([...fixture.documents.keys()], [signed.documentId, "701", otherDraft.documentId]);
+  assert.deepEqual(fixture.documents.get(otherDraft.documentId), otherDraft);
+  assert.deepEqual([...fixture.storage], journal);
+  assert.deepEqual(fixture.events.slice(requestStart).filter(operation => writeOperations.has(operation)), []);
+});
+
+test("a successful-looking delete response cannot authorize filing while the original draft still exists", async t => {
+  const fixture = trainingFixture(t);
+  await leaveRecordedSave(fixture);
+  const browser = fixture.tab();
+  const fetch = browser.fetch;
+  const attemptedDeletes = [];
+  browser.fetch = async (url, options) => {
+    if (options.body.get("action") !== "deletedocument") return fetch(url, options);
+    attemptedDeletes.push(options.body.get("requestParametersValues"));
+    return { url: url.href, status: 200, ok: true, text: async () => metadata({}) };
+  };
+  const firstRetryRequest = fixture.events.length;
+
+  const result = await browser.smartCareFile(diagnosisFile(corrected));
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.documentId, "701");
+  assert.match(result.reason, /did not confirm restoration/);
+  assert.equal(attemptedDeletes.length, 1);
+  assert.match(attemptedDeletes[0], /^documentId=701\^/);
+  assert.deepEqual(fixture.events.slice(firstRetryRequest).filter(operation => writeOperations.has(operation)), []);
+  assert.equal(fixture.storage.size, 1);
+  const stored = await browser.smartCareReadback({ clientId, documentId: "701", diagnoses, allDates: true });
+  assert.equal(stored.status, "verified");
+  const listed = await browser.smartCareReadback({ clientId, allDates: true });
+  assert.deepEqual(structuredClone(listed.documents), [signed, structuredClone(stored.document)]);
+  assert.equal(fixture.pending.size, 0);
+});
+
+test("a corrected retry independently confirms restoration after the delete response is lost", async t => {
+  const fixture = trainingFixture(t);
+  await leaveRecordedSave(fixture);
+  const firstRetryRequest = fixture.events.length;
+  fixture.afterResponse = operation => {
+    if (operation === "deletedocument") throw new TypeError("Failed to fetch");
+  };
+  const correctedFile = diagnosisFile(corrected);
+
+  const interrupted = await fixture.tab().smartCareFile(correctedFile);
+
+  assert.equal(interrupted.status, "recovery_required");
+  assert.equal(interrupted.documentId, "701");
+  assert.equal(fixture.storage.size, 1);
+  assert.deepEqual(fixture.events.slice(firstRetryRequest).filter(operation => writeOperations.has(operation)), ["deletedocument"]);
+  delete fixture.afterResponse;
+  const browser = fixture.tab();
+  const restored = await browser.smartCareReadback({ clientId, allDates: true });
+  assert.deepEqual(structuredClone(restored.documents), [signed]);
+  assert.equal(fixture.pending.size, 0);
+
+  const followingRetry = fixture.events.length;
+  const result = await browser.smartCareFile(correctedFile);
+
+  assert.equal(result.status, "filed");
+  assert.equal(result.documentId, "702");
+  assert.equal(fixture.events.slice(followingRetry).includes("deletedocument"), false);
+  const verified = await browser.smartCareReadback({ clientId, documentId: result.documentId, diagnoses: corrected, allDates: true });
+  assert.equal(verified.status, "verified");
+  assert.deepEqual(structuredClone(verified.document), { documentId: "702", status: "In Progress", version: "1" });
+  const listed = await browser.smartCareReadback({ clientId, allDates: true });
+  assert.deepEqual(structuredClone(listed.documents), [signed, structuredClone(verified.document)]);
+  assert.equal(fixture.pending.size, 0);
+
+  const identicalStart = fixture.events.length;
+  const identical = await browser.smartCareFile(correctedFile);
+
+  assert.equal(identical.status, "already_filed");
+  assert.equal(identical.documentId, result.documentId);
+  assert.deepEqual(fixture.events.slice(identicalStart).filter(operation => writeOperations.has(operation)), []);
 });
