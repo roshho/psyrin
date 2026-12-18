@@ -94,9 +94,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     if (awaiting !== undefined && awaiting !== "autosave" && awaiting !== "save") return false;
     if (awaiting && (documentId || restoring || saveRejected || Boolean(pendingId) !== (awaiting === "save"))) return false;
     if (saveRejected && (!pendingId || documentId)) return false;
-    if (Boolean(documentVersion) !== Boolean(documentId) ||
-        ((revisionHash || validationPassed !== undefined || finished) && !documentId)) return false;
-    if (restoring && (!documentId || !revisionHash)) return false;
+    if (Boolean(documentVersion) !== Boolean(documentId) || Boolean(revisionHash) !== Boolean(documentId)) return false;
+    if (!documentId && (validationPassed !== undefined || restoring || finished)) return false;
     if (finished && (!validationPassed || restoring || pendingId)) return false;
     return true;
   }
@@ -187,7 +186,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       if (await hashRows(checkpointRows(read.diagnoses)) !== attempt.inputHash) {
         throw new SmartCareWorkflowError("The filing-owned draft's ordered diagnosis rows differ from the recorded rows.");
       }
-      if (attempt.revisionHash && (!read.revision || await hash(read.revision) !== attempt.revisionHash)) {
+      if (!read.revision || await hash(read.revision) !== attempt.revisionHash) {
         throw new SmartCareWorkflowError("The filing-owned draft's saved revision changed.");
       }
       return read;
@@ -239,6 +238,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     async function restore(attempt: Attempt, discardedPendingId?: string) {
       run.moveTo("recovery");
       run.requireOperation(clientId, "pending_list");
+      const rejected = attempt.saveRejected || attempt.validationPassed === false;
+      if (rejected) run.requireOperation(clientId, "unsigned_save");
       const current = await listDocuments();
       const owned = current.find(row => row.documentId === attempt.documentId);
       if (await hash(snapshot(current.filter(row => row !== owned))) !== attempt.baseline) {
@@ -251,6 +252,9 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       if (owned) await verifyOwnedDraft(attempt);
       const pending = await getPending();
       const item = pending[0];
+      if (rejected && item) {
+        throw new SmartCareWorkflowError("SmartCare still has pending work after validation rejected the filing. Review the checkpoint in its original scope.");
+      }
       if (attempt.awaiting === "autosave" && pending.length === 1 && item.documentId === "0" &&
           item.token === attempt.autosaveToken && run.hasPendingReferenceEvidence(clientId)) {
         await verifyPending(item, attempt.autosaveToken, attempt.inputHash);
@@ -274,14 +278,13 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         }
         throw new PendingReview(item.id, "The pending item's contents or version could not be confirmed. Review the item before discarding it.");
       }
-      if (attempt.pendingId && !attempt.documentId && !attempt.saveRejected && attempt.pendingId !== discardedPendingId) {
+      if (attempt.pendingId && !attempt.documentId && !rejected && attempt.pendingId !== discardedPendingId) {
         throw new PendingReview(attempt.pendingId,
           "The recorded autosave is missing from Unsaved Changes. Confirm its discard only if you reviewed and discarded it in SmartCare.");
       }
       if (owned) {
         run.requireOperation(clientId, "draft_delete");
         const { documents, document } = await verifyOwnedDraft(attempt);
-        if (!attempt.revisionHash) throw new SmartCareWorkflowError("The original saved revision could not be established for restoration.");
         if (await hash(snapshot(documents.filter(row => row.documentId !== owned.documentId))) !== attempt.baseline) {
           throw new SmartCareWorkflowError("The chart differs from the recorded starting state.");
         }

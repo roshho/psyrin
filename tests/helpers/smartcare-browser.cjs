@@ -29,7 +29,9 @@ function simulatedAccount(clientIds, operations) {
 function simulatedEvidence(operation, clientId) {
   if (chartReadOperations.includes(operation)) return {
     serverScope: "Simulated server constrains this operation to the enrolled chart.", clinicIdentity: "server_scope",
-    ...(operation === "document_editor" ? { filingOwnership: "Synthetic editor confirms the originally persisted filing and operator." } : {}),
+    ...(operation === "document_editor" ? {
+      revisionDataset: "optional", filingOwnership: "Synthetic editor confirms the originally persisted filing and operator.",
+    } : {}),
     ...(operation === "pending_list" ? { clientId, filingReference: "Synthetic server preserves the original pending reference." } : {}),
   };
   if (operation === "draft_delete") return {
@@ -40,6 +42,7 @@ function simulatedEvidence(operation, clientId) {
     receiptBinding: "Synthetic server binds the receipt to the original scope, operation and write target.",
     ...(operation === "unsigned_save" ? {
       unsignedValidation: "Synthetic update on the checked pending item validates and can persist only an In Progress draft.",
+      rejectionCleanup: "Synthetic processed validation rejection consumes the pending edit whether or not a draft was saved.",
     } : {}),
   };
   return "Simulated server contract";

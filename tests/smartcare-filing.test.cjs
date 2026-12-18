@@ -367,6 +367,44 @@ test("the panel requires renewed chart and Flag Alert confirmation if the author
   assert.deepEqual(smartCare.timeline, []);
 });
 
+for (const leavePanel of ["focus SmartCare", "interact with SmartCare", "leave the browser window"]) {
+  test(`the panel requires a fresh Flag Alert confirmation after the operator can ${leavePanel}`, t => {
+    const smartCare = simulateSmartCare(t);
+    const { browser, timeline } = smartCare;
+    const panel = loadPanel(browser);
+    const file = panel.querySelector('input[type="file"]');
+    const reviewed = panel.querySelector("#chart-reviewed");
+    const submit = panel.querySelector('button[type="submit"]');
+    const window = file.ownerDocument.defaultView;
+    const smartCareControl = browser.document.createElement("button");
+    browser.document.body.append(smartCareControl);
+
+    Object.defineProperty(file, "files", { value: [diagnosisFile] });
+    reviewed.focus();
+    reviewed.click();
+    assert.equal(submit.disabled, false);
+    file.focus();
+    assert.equal(reviewed.checked, true);
+
+    if (leavePanel === "focus SmartCare") smartCareControl.focus();
+    if (leavePanel === "interact with SmartCare") {
+      smartCareControl.dispatchEvent(new window.Event("pointerdown", { bubbles: true, composed: true }));
+    }
+    if (leavePanel === "leave the browser window") window.dispatchEvent(new window.Event("blur"));
+    const original = browser.ClientID;
+    browser.ClientID = "14838";
+    browser.ClientID = original;
+    reviewed.focus();
+
+    assert.equal(reviewed.checked, false);
+    assert.equal(submit.disabled, true);
+    submit.form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    assert.deepEqual(timeline, []);
+    reviewed.click();
+    assert.equal(submit.disabled, false);
+  });
+}
+
 test("an existing exact draft without attributable validation blocks filing and stays intact", async t => {
   const smartCare = simulateSmartCare(t, { documents: [{ ...storedDocument, rows: expectedRows }] });
 

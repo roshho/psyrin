@@ -160,7 +160,7 @@ function trainingFixture(t, { approval = legacyApproval, storage = new Map(), he
               KeyScreenTabName: "", checkForWarnings: "1", ActionSignOrComplete: "true",
             });
             const { rows, token } = item;
-            pending.delete(pendingId);
+            if (!fixture.keepRejectedPending) pending.delete(pendingId);
             const id = fixture.rejectBeforeSave ? "0" : String(nextDocument++);
             if (id !== "0") documents.set(id, { documentId: id, status: "In Progress", version: "1", rows });
             if (id !== "0") ownership.set(id, { FilingAttempt: token, FilingOperatorId: operator });
@@ -461,13 +461,14 @@ test("a final save receipt survives a context change before readback", async t =
 for (const [operation, property] of [
   ["draft_new", "targetAtUse"], ["grid_delete", "targetAtUse"], ["grid_insert", "receiptBinding"],
   ["autosave", "targetAtUse"], ["unsigned_save", "targetAtUse"], ["unsigned_save", "unsignedValidation"],
+  ["unsigned_save", "rejectionCleanup"],
   ["draft_delete", "targetAtUse"],
 ]) {
   test(`filing cannot start without ${operation} ${property} evidence`, async t => {
     const account = legacyApproval.accounts[1];
     const approval = { ...legacyApproval, accounts: { ...legacyApproval.accounts, 1: {
       ...account, operationEvidence: { ...account.operationEvidence,
-        [operation]: { ...account.operationEvidence[operation], [property]: " " },
+        [operation]: { ...account.operationEvidence[operation], [property]: property === "rejectionCleanup" ? undefined : " " },
       },
     } } };
     const fixture = trainingFixture(t, { approval });
@@ -539,6 +540,26 @@ test("a conflicting revision in the save receipt stops before any readback or re
   const checkpoint = JSON.parse(fixture.storage.get(checkpointKey));
   assert.equal(checkpoint.awaiting, "save");
   assert.equal(checkpoint.documentId, undefined);
+});
+
+test("an autosave receipt with conflicting pending IDs leaves the checkpoint awaiting autosave", async t => {
+  const fixture = trainingFixture(t);
+  fixture.changeResponse = (operation, data) => operation === "Autosave"
+    ? JSON.stringify({ ...JSON.parse(data), ObjectDocumentInformation: { UnsavedChangeId: "999" } }) : data;
+  let beforeReceipt;
+  fixture.beforeResponse = operation => {
+    if (operation === "Autosave") beforeReceipt = fixture.storage.get(checkpointKey);
+  };
+
+  const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.operation, "autosave");
+  assert.doesNotMatch(JSON.stringify(result), /999/);
+  assert.equal(fixture.events.at(-1), "Autosave");
+  assert.equal(JSON.parse(beforeReceipt).awaiting, "autosave");
+  assert.equal(fixture.storage.get(checkpointKey), beforeReceipt);
+  assert.deepEqual([...fixture.pending.keys()], ["201"]);
 });
 
 for (const operation of ["Autosave", "update"]) {
@@ -1010,6 +1031,31 @@ test("a completed filing warns about changed diagnoses and order using saved rea
   assert.deepEqual(fixture.events.slice(events).filter(operation => writes.includes(operation)), []);
 });
 
+for (const finished of [true, false]) {
+  test(`a ${finished ? "completed filing" : "saved receipt"} without an exact revision is preserved for review`, async t => {
+    const fixture = trainingFixture(t);
+    if (finished) {
+      assert.equal((await fixture.tab().smartCareFile(diagnosisFile(diagnoses))).status, "filed");
+    } else {
+      await leaveRecordedSave(fixture);
+    }
+    const checkpoint = JSON.parse(fixture.storage.get(checkpointKey));
+    assert.equal(Boolean(checkpoint.finished), finished);
+    assert.equal(checkpoint.validationPassed, true);
+    delete checkpoint.revisionHash;
+    const raw = JSON.stringify(checkpoint);
+    fixture.storage.set(checkpointKey, raw);
+    const requestStart = fixture.events.length;
+
+    const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+    assert.equal(result.status, "recovery_required");
+    assert.match(result.reason, /valid filing checkpoint/);
+    assert.equal(fixture.storage.get(checkpointKey), raw);
+    assert.deepEqual(fixture.events.slice(requestStart), []);
+  });
+}
+
 test("a corrected retry stops when the recorded autosave is missing from Unsaved Changes", async t => {
   const fixture = trainingFixture(t);
   fixture.afterRecord = attempt => {
@@ -1128,6 +1174,49 @@ test("an explicit validation rejection with no saved draft or remaining autosave
   assert.equal(fixture.pending.size, 0);
   assert.equal(fixture.storage.size, 0);
 });
+
+test("a processed no-save rejection leaves a changed starting Documents list for review", async t => {
+  const fixture = trainingFixture(t);
+  fixture.rejectBeforeSave = true;
+  fixture.validationError = "Validation rejected the new draft.";
+  fixture.afterResponse = operation => {
+    if (operation === "update") fixture.documents.get(signed.documentId).version = "2";
+  };
+  const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+  assert.equal(result.status, "recovery_required");
+  assert.match(result.reason, /differs from the recorded starting state/);
+  assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).saveRejected, true);
+  assert.deepEqual(fixture.events.slice(fixture.events.indexOf("update") + 1), ["List.aspx", "FilterListPageData"]);
+  assert.equal(fixture.pending.size, 0);
+  assert.deepEqual([...fixture.documents.values()], [{ ...signed, version: "2" }]);
+});
+
+for (const rejectBeforeSave of [true, false]) {
+  test(`a processed validation rejection with a surviving pending edit stops ${rejectBeforeSave ? "without a saved draft" : "before draft rollback"}`, async t => {
+    const fixture = trainingFixture(t);
+    fixture.rejectBeforeSave = rejectBeforeSave;
+    fixture.validationError = "Validation rejected the new draft.";
+    fixture.keepRejectedPending = true;
+    const result = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+
+    assert.equal(result.status, "recovery_required");
+    assert.equal(result.pendingReviewId, undefined);
+    assert.match(result.reason, /pending work after validation rejected/);
+    assert.deepEqual([...fixture.pending.keys()], ["201"]);
+    assert.deepEqual([...fixture.documents.keys()], rejectBeforeSave ? ["600"] : ["600", "701"]);
+    assert.ok(fixture.events.slice(fixture.events.indexOf("update") + 1).includes("GetUnsavedChangesList"));
+    const raw = fixture.storage.get(checkpointKey);
+    const receipt = JSON.parse(raw);
+    assert.equal(receipt.pendingId, "201");
+    assert.equal(receipt.documentId, rejectBeforeSave ? undefined : "701");
+    assert.equal(receipt.awaiting, undefined);
+    const retry = await fixture.tab().smartCareFile(diagnosisFile(corrected), { confirmedDiscardedPendingId: "201" });
+    assert.equal(retry.status, "recovery_required");
+    assert.equal(fixture.storage.get(checkpointKey), raw);
+    assert.deepEqual(fixture.events.slice(fixture.events.indexOf("update") + 1).filter(op => writeOperations.has(op)), []);
+  });
+}
 
 test("a retry can finish restoration after the session drops during deletion of a recorded draft", async t => {
   const fixture = trainingFixture(t);

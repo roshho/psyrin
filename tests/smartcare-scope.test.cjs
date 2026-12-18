@@ -185,11 +185,13 @@ const documentsApproval = {
   ...catalogApproval,
   accounts: { 81: { ...catalogApproval.accounts[81], operationEvidence: {
     ...catalogApproval.accounts[81].operationEvidence,
-    documents_list: documentsScope, documents_page: documentsScope, document_editor: documentsScope,
+    documents_list: documentsScope, documents_page: documentsScope,
+    document_editor: { ...documentsScope, revisionDataset: "optional" },
   } } },
 };
 
-function documentsTab(t, { approval = documentsApproval, change = (_operation, html) => html } = {}) {
+function documentsTab(t, { approval = documentsApproval, change = (_operation, html) => html,
+  changeDataset = xml => xml } = {}) {
   const operations = [];
   const { tab, requests } = catalogTab(t, { config: { approval }, respond(url, options) {
     const parameters = options.body.get("requestParametersValues");
@@ -206,11 +208,12 @@ function documentsTab(t, { approval = documentsApproval, change = (_operation, h
         `<script>dxo.pageCount=2;dxo.pageIndex=${page};</script>`;
     } else if (url.pathname.endsWith("Documents.aspx") && options.body.get("action") === "") {
       operation = "editor";
-      html = editor(savedDraft, input.clientId, { ...scope, PageDataSetXml: `<DataSetDocumentMaster>
+      const dataset = `<DataSetDocumentMaster>
         <Documents><DocumentId>731</DocumentId><ModifiedDate>2026-04-01T18:15:00</ModifiedDate></Documents>
         <DocumentVersions><DocumentId>731</DocumentId><DocumentVersionId>290</DocumentVersionId><RevisionNumber>2</RevisionNumber>
           <ModifiedDate>2026-04-01T18:15:00</ModifiedDate></DocumentVersions>
-      </DataSetDocumentMaster>` });
+      </DataSetDocumentMaster>`;
+      html = editor(savedDraft, input.clientId, { ...scope, PageDataSetXml: changeDataset(dataset) });
     } else if (url.pathname.endsWith("ICDTenDiagnosisDocumentHandler.ashx")) {
       operation = "catalog";
       html = JSON.stringify([mapping]);
@@ -440,6 +443,36 @@ test("a read-authorized operator verifies ordered rows on a later Documents page
   assert.equal(record.get("requestParametersValues"), "DocumentId=731^MoreDetail=N^clientId=4101^clientName=Synthetic chart");
   assert.equal(tab.localStorage.length, 0);
 });
+
+for (const [label, changeDataset] of [
+  ["a different revision number", xml => xml.replace("<RevisionNumber>2", "<RevisionNumber>9")],
+  ["a repeated revision number", xml => xml.replace("</RevisionNumber>", "</RevisionNumber><RevisionNumber>2</RevisionNumber>")],
+  ["an incomplete dataset", () => "<DataSetDocumentMaster/>"],
+  ["a malformed XML dataset", () => "<DataSetDocumentMaster>"],
+  ["an empty dataset field", () => ""],
+]) {
+  test(`readback cannot verify rows when the saved editor supplies ${label}`, async t => {
+    const { tab, operations } = documentsTab(t, { changeDataset });
+    const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731", diagnoses: savedDraft.diagnoses });
+
+    assert.equal(result.status, "readback_failed");
+    assert.equal(result.diagnoses, undefined);
+    assert.deepEqual(operations, ["open", "page 0", "page 1", "editor"]);
+  });
+}
+
+for (const revisionDataset of ["optional", "required"]) {
+  test(`readback respects the ${revisionDataset} saved editor dataset contract`, async t => {
+    const account = documentsApproval.accounts[81];
+    const approval = { ...documentsApproval, accounts: { 81: { ...account, operationEvidence: {
+      ...account.operationEvidence, document_editor: { ...account.operationEvidence.document_editor, revisionDataset },
+    } } } };
+    const { tab } = documentsTab(t, { approval, changeDataset: () => undefined });
+    const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731", diagnoses: savedDraft.diagnoses });
+
+    assert.equal(result.status, revisionDataset === "optional" ? "verified" : "readback_failed");
+  });
+}
 
 for (const [name, operation, expectedOperation, expectedRequests, foreign] of [
   ["a wrong-chart initial list", "open", "documents_list", ["open"],

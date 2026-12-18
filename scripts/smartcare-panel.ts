@@ -144,6 +144,12 @@ declare var smartCareOpenPanel: () => void;
       status.hidden = false;
     }
 
+    function invalidateConfirmation() {
+      reviewed.checked = false;
+      discardConfirmed.checked = false;
+      submit.disabled = true;
+    }
+
     function updateChart() {
       const context = smartCareContext();
       const id = context.clientId;
@@ -161,8 +167,7 @@ declare var smartCareOpenPanel: () => void;
         }
       }
       if (next !== chartKey) {
-        reviewed.checked = false;
-        discardConfirmed.checked = false;
+        invalidateConfirmation();
         chartKey = next;
       }
       const nextRecovery = scope ? JSON.stringify([scope, context.timestamp]) : "";
@@ -181,8 +186,21 @@ declare var smartCareOpenPanel: () => void;
     }
 
     form.addEventListener("change", updateChart);
-    form.addEventListener("focusin", updateChart);
-    close.addEventListener("click", () => host.remove());
+    panel.addEventListener("focusin", updateChart);
+    // SmartCare can switch away and back while the panel lacks focus, leaving the same chart key.
+    panel.addEventListener("focusout", event => {
+      if (!panel.contains((event as FocusEvent).relatedTarget as Node | null)) invalidateConfirmation();
+    });
+    const view = document.defaultView!;
+    const outsidePanel = new view.AbortController();
+    document.addEventListener("pointerdown", event => {
+      if (!event.composedPath().includes(host)) invalidateConfirmation();
+    }, { capture: true, signal: outsidePanel.signal });
+    view.addEventListener("blur", invalidateConfirmation, { signal: outsidePanel.signal });
+    close.addEventListener("click", () => {
+      outsidePanel.abort();
+      host.remove();
+    });
     progress.addEventListener("cancel", event => event.preventDefault());
     form.addEventListener("submit", async event => {
       event.preventDefault();
