@@ -15,13 +15,16 @@ const legacyOperations = [
   "pending_list", "draft_new", "grid_delete", "grid_insert", "autosave", "unsigned_save",
   "unsigned_validation", "pending_delete", "draft_delete",
 ];
+const documentsOperations = ["documents_list", "documents_page", "document_editor"];
 
 function simulatedAccount(clientIds, operations) {
   return {
     role: "Synthetic restricted operator",
     sessionEvidence: "Simulated server binds this account and role to the test clinic and charts.",
     clientIds,
-    operationEvidence: Object.fromEntries(operations.map(operation => [operation, "Simulated server contract"])),
+    operationEvidence: Object.fromEntries(operations.map(operation => [operation, documentsOperations.includes(operation)
+      ? { serverScope: "Simulated server constrains this operation to the enrolled chart.", clinicIdentity: "server_scope" }
+      : "Simulated server contract"])),
   };
 }
 
@@ -51,8 +54,8 @@ function sourceFor(filename, approval) {
   assert.ok(source.includes(enrollment), "The build must ship with an empty deployment policy.");
   const configured = source.replace(enrollment, `const approvedDeployments = ${JSON.stringify([approval])};`);
   if (approval !== legacyApproval) return configured;
-  const support = 'const supportedOperations = ["catalog_lookup"];';
-  assert.ok(configured.includes(support), "Only catalog lookup is supported in the shipped artifacts.");
+  const support = 'const supportedOperations = ["catalog_lookup", ...documentsOperations];';
+  assert.ok(configured.includes(support), "Only catalog and Documents reads are supported in the shipped artifacts.");
   return configured.replace(support, `const supportedOperations = ${JSON.stringify(legacyOperations)};`);
 }
 
@@ -98,15 +101,16 @@ function pendingEntry({ id, clientId, documentId, screen = "978", html, token })
     Training draft</a>`.replaceAll("\n", " ");
 }
 
-function editor(document, clientId) {
+function editor(document, clientId, scope = {}) {
   const rows = document.diagnoses.map(({ icd10, type, severity }, index) =>
     `<tr id="ctl00_DiagnosisDocumentTabPage_GridViewInsert_DXDataRow${index}">
       <td></td><td></td><td></td><td>${index + 1}</td><td>${icd10}</td><td></td>
       <td></td><td></td><td></td><td>${type}</td><td>${severity ?? ""}</td></tr>`);
   return hiddenInput("ctl00_Hidden_ClientId", clientId) + metadata(document.metadata ?? {
     ObjectDocumentInformation: { DocumentId: document.documentId, CurrentVersionStatusName: document.status },
+    ...scope,
   }) + `<script>var doc = "${String.raw`\u003cDocumentId\u003e`}${document.documentId}${String.raw`\u003c/DocumentId\u003e`}";</script>
-    <table>${rows.join("")}</table>`;
+    <table id="ctl00_DiagnosisDocumentTabPage_GridViewInsert">${rows.join("")}</table>`;
 }
 
 function openTab(t, globals, { timestamp = "training-tab", approval, address = location.href } = {}) {

@@ -170,8 +170,8 @@ function simulateSmartCare(t, {
     },
   }, { approval: legacyApproval });
   return {
-    file(diagnoses = standardRows) {
-      return context.smartCareFile(new Blob([JSON.stringify({ clientId, diagnoses })]));
+    file(diagnoses = standardRows, options) {
+      return context.smartCareFile(new Blob([JSON.stringify({ clientId, diagnoses })]), options);
     },
     read: (input = {}) => context.smartCareReadback({ clientId, allDates: true, ...input }),
     reads,
@@ -290,6 +290,36 @@ for (const field of ["status", "version"]) {
 
 const signedDiagnosis = { ...laterDraft, documentId: "304", status: "Signed" };
 const paginatedChart = [signedDiagnosis, earlierDocuments[0], laterDraft];
+for (const kind of ["all-date list", "editor"]) {
+  test(`filing stops on a foreign clinic's ${kind} without copying response data into diagnostics or checkpoints`, async t => {
+    const chart = simulateSmartCare(t, {
+      clientId: "14838",
+      saved: paginatedChart,
+      changeResponse: (read, html) => {
+        if (read.kind !== kind || (kind === "all-date list" && read.page !== 1)) return html;
+        const foreignScope = { ClientId: "14838", ClinicId: "Other synthetic clinic" };
+        if (kind === "all-date list") return html.replace(metadata({ ClientId: "14838" }), metadata(foreignScope));
+        return editor({ ...laterDraft, diagnoses: [{ icd10: "Z99.8", type: "Additional", severity: "High" }] }, "14838", foreignScope);
+      },
+    });
+    const starting = chart.records();
+    let timing;
+    const result = await chart.file(standardRows, { onTiming: value => { timing = value; } });
+
+    assert.equal(result.status, "scope_denied");
+    assert.equal(result.operation, kind === "all-date list" ? "documents_page" : "document_editor");
+    assert.deepEqual(Object.keys(result).sort(), ["operation", "phase", "reason", "runRef", "status"]);
+    assert.equal(result.reason, "SmartCare did not confirm the authorized response scope.");
+    assert.equal(timing.finished, true);
+    assert.doesNotMatch(JSON.stringify(timing), /14838|Z99\.8|Other synthetic clinic/);
+    assert.equal(chart.reads.at(-1).kind, kind);
+    assert.ok(!chart.reads.some(read => read.kind === "pending list"));
+    assert.deepEqual(chart.writes, []);
+    assert.deepEqual(chart.journal(), []);
+    assert.deepEqual(chart.records(), starting);
+  });
+}
+
 const paginationFaults = [
   {
     name: "a Diagnosis Document repeated across pages",
@@ -549,7 +579,7 @@ test("C independently verifies a separate unsigned filing after the operator's F
 test("C reports review when an unsigned validation response is followed by an incomplete editor read", async t => {
   const chart = simulateSmartCare(t, {
     clientId: "14873", nextDocumentId: "346621", saved: [signedDocument],
-    changeResponse: (read, html) => read.kind === "editor" ? html.replace(/<table>[\s\S]+<\/table>/, "") : html,
+    changeResponse: (read, html) => read.kind === "editor" ? html.replace(/<table\b[\s\S]*<\/table>/, "") : html,
   });
 
   const result = await chart.file();

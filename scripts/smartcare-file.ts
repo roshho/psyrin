@@ -404,12 +404,11 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       if (!item && amendment.phase === "staging") {
         run.moveTo("stage");
         // The editor read also opens the intended draft in SmartCare's server-side page history.
-        const { metadata, diagnoses: stored } = await readSmartCareDiagnosisEditor(run, clientId, documentId);
-        const xml = new DOMParser().parseFromString(metadata.PageDataSetXml, "application/xml").documentElement;
-        const versionId = xml.querySelector("DocumentVersions > DocumentVersionId")?.textContent ?? "";
-        const authorId = xml.querySelector("Documents > AuthorId")?.textContent ?? "";
-        const author = metadata.ObjectDocumentInformation?.Author;
-        if (smartCareDraftRevision(metadata.PageDataSetXml, documentId) !== amendment.revision ||
+        const { dataset: xml, author, diagnoses: stored, revision } =
+          await run.openSavedDraftForCorrection(clientId, documentId, attempt.documentVersion!);
+        const versionId = xml?.querySelector("DocumentVersions > DocumentVersionId")?.textContent ?? "";
+        const authorId = xml?.querySelector("Documents > AuthorId")?.textContent ?? "";
+        if (!xml || revision !== amendment.revision ||
             await hashRows(checkpointRows(stored)) !== amendment.beforeHash || !/^[1-9]\d*$/.test(versionId) ||
             !/^[1-9]\d*$/.test(authorId) || typeof author !== "string" || !author || author.includes("^")) {
           throw new SmartCareWorkflowError("SmartCare's saved draft changed before staging the correction.");
@@ -429,12 +428,12 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         const { metadata, diagnoses: staged } = await readSmartCareDiagnosisEditor(
           run, clientId, documentId, item.id,
         );
-        const xml = new DOMParser().parseFromString(metadata.PageDataSetXml, "application/xml");
-        const authorId = xml.querySelector("Documents > AuthorId")?.textContent ?? "";
+        const dataset = smartCareEditorDataset(metadata.PageDataSetXml);
+        const authorId = dataset?.querySelector("Documents > AuthorId")?.textContent ?? "";
         const author = metadata.ObjectDocumentInformation?.Author;
         if (metadata.UnsavedConcurrency !== "False" ||
             metadata.ObjectDocumentInformation?.CurrentVersionStatusName !== "In Progress" ||
-            smartCareDraftRevision(metadata.PageDataSetXml, documentId) !== amendment.revision ||
+            smartCareDraftRevision(dataset, documentId) !== amendment.revision ||
             await hashRows(checkpointRows(staged)) !== rowsHash || !/^[1-9]\d*$/.test(authorId) ||
             typeof author !== "string" || !author || author.includes("^")) {
           throw new SmartCareWorkflowError("The pending correction no longer matches the recorded draft and ordered rows.");
@@ -447,7 +446,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
               saved.ObjectDocumentInformation?.CurrentVersionStatusName !== "In Progress") return;
           const reports = [saved.ValidationInfoHTML, saved.WarningInfoHTML, saved.ErrorInfo, saved.ErrorHTML];
           const validated = reports.every(value => value === "");
-          const savedRevision = smartCareDraftRevision(saved.PageDataSetXml, documentId);
+          const savedRevision = smartCareDraftRevision(smartCareEditorDataset(saved.PageDataSetXml ?? undefined), documentId);
           if (savedRevision && (validated || reports.some(value => typeof value === "string" && !!value))) {
             record({ ...amendment, phase: validated ? "validated" : "rejected", savedRevision });
           }
@@ -713,7 +712,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
           const validationPassed = saved.ObjectDocumentInformation?.CurrentVersionStatusName === "In Progress" &&
             reports.every(value => value === "");
           attempt = writeAttempt({ ...attempt, documentId, validationPassed, awaiting: undefined,
-            documentRevision: smartCareDraftRevision(saved.PageDataSetXml, documentId) });
+            documentRevision: smartCareDraftRevision(smartCareEditorDataset(saved.PageDataSetXml ?? undefined), documentId) });
         } else if (documentId === "0" &&
             [saved.ValidationInfoHTML, saved.ErrorInfo, saved.ErrorHTML].some(value => typeof value === "string" && value.length > 0)) {
           attempt = writeAttempt({ ...attempt, saveRejected: true, awaiting: undefined });

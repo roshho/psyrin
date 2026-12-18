@@ -39,6 +39,11 @@ declare var smartCareReadback: (input?: SmartCareReadbackInput | null) => Promis
 
 type SmartCareRequestFailure = import("./smartcare-api.mjs").SmartCareRequestFailure;
 type SmartCareOperation = import("./smartcare-api.mjs").SmartCareOperation;
+type SmartCareDocumentsOperation = "documents_list" | "documents_page" | "document_editor";
+type SmartCareDocumentsEvidence = Readonly<{
+  serverScope: string;
+  clinicIdentity: "server_scope" | "metadata";
+}>;
 
 var SmartCareContextError = class extends Error {
   constructor(readonly failure: SmartCareRequestFailure) {
@@ -56,6 +61,7 @@ function smartCareContext() {
     operator: String(globalThis.ApplicationLoggedInUserID ?? ""),
     clientId: String(globalThis.ClientID ?? ""),
     clientName: globalThis.CurrentClientName,
+    historyXml: document.querySelector<HTMLInputElement>("#ctl00_hiddenFieldHistoryXML")?.value,
   };
 }
 
@@ -69,7 +75,9 @@ type SmartCareDeploymentApproval = Readonly<{
     role: string;
     sessionEvidence: string;
     clientIds: readonly string[];
-    operationEvidence: Readonly<Partial<Record<SmartCareOperation, string>>>;
+    operationEvidence: Readonly<Partial<{
+      [Operation in SmartCareOperation]: Operation extends SmartCareDocumentsOperation ? SmartCareDocumentsEvidence : string;
+    }>>;
   }>>;
 }>;
 
@@ -86,7 +94,9 @@ type SmartCareRun = ReturnType<typeof startSmartCareRun>;
 var startSmartCareRun = (() => {
   // Enrollment requires independent evidence and integration-owner review. See docs/smartcare-request-inventory.md.
   const approvedDeployments: readonly SmartCareDeploymentApproval[] = [];
-  const supportedOperations: readonly SmartCareOperation[] = ["catalog_lookup"];
+  const documentsOperations = ["documents_list", "documents_page", "document_editor"] as const;
+  const supportedOperations: readonly SmartCareOperation[] = ["catalog_lookup", ...documentsOperations];
+  const maxDocumentsPages = 100;
   const icd10Pattern = /^[A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?$/;
   const screenQuery = { scId: "978", isExternalURL: "false", isPopUp: "False" };
   const screenFields = [
@@ -180,7 +190,7 @@ var startSmartCareRun = (() => {
       const current = smartCareContext();
       if (!context.timestamp || current.timestamp !== context.timestamp || !/^[1-9]\d*$/.test(context.operator) ||
           current.operator !== context.operator || !/^[1-9]\d*$/.test(context.historyId) || !/^\d+$/.test(context.bannerTab) ||
-          !document.querySelector<HTMLInputElement>("#ctl00_hiddenFieldHistoryXML")?.value) {
+          !current.historyXml || (isDocumentsOperation(operation) && current.historyXml !== context.historyXml)) {
         stop("session_unavailable", operation, "The SmartCare browser session is unavailable or changed.");
       }
       if (!account?.role || !account.sessionEvidence) {
@@ -203,19 +213,33 @@ var startSmartCareRun = (() => {
       if (!isApprovedOperation(account, operation)) {
         stop("scope_denied", operation, "The SmartCare operation is unapproved for this scope.");
       }
-      return deployment;
+      return { deployment, account };
+    }
+
+    function isDocumentsOperation(operation: SmartCareOperation): operation is SmartCareDocumentsOperation {
+      return documentsOperations.some(candidate => candidate === operation);
     }
 
     function isApprovedOperation(account: SmartCareDeploymentApproval["accounts"][string], operation: SmartCareOperation) {
-      return supportedOperations.includes(operation) && Object.hasOwn(operations, operation) &&
-        Object.hasOwn(account.operationEvidence, operation) && Boolean(account.operationEvidence[operation]);
+      if (!supportedOperations.includes(operation) || !Object.hasOwn(operations, operation) ||
+          !Object.hasOwn(account.operationEvidence, operation)) return false;
+      if (isDocumentsOperation(operation)) {
+        const evidence = account.operationEvidence[operation];
+        return typeof evidence?.serverScope === "string" && Boolean(evidence.serverScope.trim()) &&
+          (evidence.clinicIdentity === "server_scope" || evidence.clinicIdentity === "metadata");
+      }
+      return Boolean(account.operationEvidence[operation]);
+    }
+
+    function rejectResponseScope(operation: SmartCareDocumentsOperation): never {
+      return stop("scope_denied", operation, "SmartCare did not confirm the authorized response scope.");
     }
 
     async function dispatch(
       clientId: string, operation: SmartCareOperation, fields: Record<string, string>,
       recordReceipt?: (text: string) => void,
     ) {
-      const deployment = requireOperation(clientId, operation);
+      const { deployment } = requireOperation(clientId, operation);
       const contract = operations[operation];
       if (Object.keys(fields).length !== contract.fields.length ||
           contract.fields.some(name => !Object.hasOwn(fields, name) || typeof fields[name] !== "string")) {
@@ -274,8 +298,151 @@ var startSmartCareRun = (() => {
       return text;
     }
 
+    async function readDocumentsScreen(
+      clientId: string, operation: SmartCareDocumentsOperation, parameters: Record<string, string>,
+    ) {
+      const { deployment, account } = requireOperation(clientId, operation);
+      const html = await dispatch(clientId, operation, {
+        ajaxRequest: "true", TabIndex: "0", historyId: context.historyId, containerChanged: "true",
+        hiddenFieldApplicationHistoryXML: context.historyXml!, CurrentBannerTabIndex: context.bannerTab, ...parameters,
+      });
+      requireOperation(clientId, operation);
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      const content = template.content;
+      const metadata = smartCarePageResponse(content, true);
+      const hiddenClients = content.querySelectorAll<HTMLInputElement>('input[id$="_Hidden_ClientId"]');
+      const clinicRequired = account.operationEvidence[operation]!.clinicIdentity === "metadata";
+      const scope = { ClientId: clientId, ClinicId: deployment.clinic };
+      const contract = operations[operation];
+      if ((clinicRequired && !smartCareIdentityMatches(metadata?.ClinicId, deployment.clinic)) ||
+          (operation === "documents_page" && !smartCareIdentityMatches(metadata?.ClientId, clientId)) ||
+          !smartCareResponseFieldsAgree(metadata, {
+            ...scope, ScreenId: contract.query!.scId, HistoryId: context.historyId, Action: contract.action!,
+          }) || !smartCareResponseFieldsAgree(metadata?.ObjectDocumentInformation, scope) ||
+          hiddenClients.length > 1 || (hiddenClients.length === 1 && hiddenClients[0].value !== clientId)) {
+        rejectResponseScope(operation);
+      }
+      if (metadata?.ErrorInfo || metadata?.ErrorHTML || metadata?.RequestProcessed === false) {
+        throw new SmartCareResponseError("SmartCare rejected the Documents read.");
+      }
+      return { content, metadata, clinic: deployment.clinic };
+    }
+
+    async function listChartDocuments(clientId: string, allDates: boolean) {
+      requireOperation(clientId, "documents_list");
+      if (allDates) requireOperation(clientId, "documents_page");
+      const chart = `clientId=${clientId}^clientName=${context.clientName}`;
+      const initial = await readDocumentsScreen(clientId, "documents_list", {
+        UCName: "", VerboseData: "", requestParametersValues: `DocumentNavigationName=Documents^${chart}`,
+      });
+      const initialGrid = smartCareDocumentsGrid(initial.content);
+      const documents = new Map<string, SmartCareDocument>();
+      const seenIds = new Set<string>();
+      if (!allDates) {
+        collectSmartCareDocuments(initialGrid, documents, seenIds);
+        return documents;
+      }
+
+      let pageCount = 1;
+      for (let index = 0; index < pageCount; index++) {
+        const filters = [
+          "ClinicianName=0", "HiddenFieldAutoSearchStaffId=", "StaffName=", "category=", "DocumentNavigationId=",
+          "BannerName=", "Status=1", "DueDays=10", "DocumentsCategory=", "CustomFilter=18", "DateFilter=112",
+          "IncludeErroredDocument=N", "FromDate=", "ToDate=", "IncludeExternalDocument=N", "sortExpression=EffectiveDate desc",
+          `currentPage=${index}`, "ListpageState=E",
+        ];
+        const { content } = await readDocumentsScreen(clientId, "documents_page", {
+          TabIndex: "", UCName: "/ActivityPages/Client/ListPages/DocumentList.ascx",
+          VerboseData: "undefined", containerChanged: "undefined", requestParametersValues: `filterValues=${filters.join("#")}`,
+        });
+        const count = smartCarePageNumber(content, "pageCount");
+        const position = smartCarePageNumber(content, "pageIndex");
+        if (count === undefined || count > maxDocumentsPages || position !== index || (index > 0 && count !== pageCount)) {
+          throw new SmartCareResponseError("SmartCare did not confirm the Documents pagination.");
+        }
+        pageCount = count;
+        const previous = seenIds.size;
+        collectSmartCareDocuments(smartCareDocumentsGrid(content), documents, seenIds);
+        if ((pageCount === 0 && seenIds.size !== 0) || (pageCount > 1 && seenIds.size === previous)) {
+          throw new SmartCareResponseError("SmartCare Documents pagination does not match the grid contents.");
+        }
+      }
+      return documents;
+    }
+
+    async function readSavedEditor(clientId: string, documentId: string) {
+      const chart = `clientId=${clientId}^clientName=${context.clientName}`;
+      const { content, metadata, clinic } = await readDocumentsScreen(clientId, "document_editor", {
+        DFATabIndex: "undefined", requestParametersValues: `DocumentId=${documentId}^MoreDetail=N^${chart}`,
+      });
+      const info = metadata?.ObjectDocumentInformation;
+      const documentIds = [...content.querySelectorAll("script")].flatMap(script => [...(script.textContent ?? "")
+        .matchAll(/\\u003cDocumentId\\u003e([^\\]*)\\u003c\/DocumentId\\u003e/g)]);
+      if (!smartCareResponseFieldsAgree(metadata, { DocumentId: documentId }) ||
+          !smartCareResponseFieldsAgree(info, { DocumentId: documentId }) ||
+          documentIds.some(match => match[1] !== documentId)) {
+        rejectResponseScope("document_editor");
+      }
+      if (!content.querySelector('input[id$="_Hidden_ClientId"]') || !documentIds.length ||
+          !smartCareIdentityMatches(info?.DocumentId, documentId)) {
+        throw new SmartCareResponseError("The editor response did not identify the requested client and document.");
+      }
+      if ((metadata.ScreenWithUnsavedChanges != null && metadata.ScreenWithUnsavedChanges !== "N") ||
+          (metadata.UnsavedChangeId !== undefined && !smartCareIdentityMatches(metadata.UnsavedChangeId, "0"))) {
+        throw new SmartCareResponseError("The editor loaded pending work instead of the saved draft.");
+      }
+      if (info.CurrentVersionStatusName !== "In Progress") {
+        throw new SmartCareResponseError("The editor response did not confirm the document is In Progress.");
+      }
+      const dataset = smartCareEditorDataset(metadata.PageDataSetXml);
+      const identity = new Map([["ClinicId", clinic], ["ClientId", clientId], ["DocumentId", documentId]]);
+      if (dataset && [...dataset.querySelectorAll(":root > Documents > *, :root > DocumentVersions > *")].some(field =>
+        identity.has(field.localName) && field.textContent !== identity.get(field.localName))) {
+        rejectResponseScope("document_editor");
+      }
+      const rows = smartCareEditorRows(content);
+      const grid = rows[0]?.closest("table") ?? content.querySelector('table[id*="_DiagnosisDocumentTabPage_"][id$="_GridViewInsert"]');
+      if (!grid || rows.some(row => row.closest("table") !== grid) || new Set(rows.map(row => row.id)).size !== rows.length) {
+        throw new SmartCareResponseError("SmartCare did not return a consistent diagnosis grid.");
+      }
+      return { diagnoses: readSmartCareEditorRows(rows), revision: smartCareDraftRevision(dataset, documentId),
+        dataset, author: info.Author };
+    }
+
+    async function readChartDocuments(
+      clientId: string, allDates: boolean, documentId?: string,
+    ): Promise<Extract<SmartCareReadbackResult, { status: "listed" | "not_in_list_response" | "not_in_progress" | "read" }>> {
+      const listing = allDates ? "documents_page" : "documents_list";
+      const documents = await listChartDocuments(clientId, allDates);
+      requireOperation(clientId, listing);
+      if (!documentId) return { status: "listed", clientId, documents: [...documents.values()] };
+      const entry = documents.get(documentId);
+      if (!entry) return { status: "not_in_list_response", clientId, documentId, documents: [...documents.values()] };
+      if (entry.status !== "In Progress") return { status: "not_in_progress", clientId, document: entry };
+
+      const { diagnoses, revision } = await readSavedEditor(clientId, entry.documentId);
+      const confirmedDocuments = await listChartDocuments(clientId, allDates);
+      requireOperation(clientId, listing);
+      const confirmed = confirmedDocuments.get(entry.documentId);
+      if (!confirmed || confirmed.status !== entry.status || confirmed.version !== entry.version) {
+        throw new SmartCareResponseError("The Diagnosis Document status or version changed between the Documents list and editor reads.");
+      }
+      return { status: "read", clientId, document: confirmed, diagnoses, documents: [...confirmedDocuments.values()],
+        ...(revision ? { revision } : {}) };
+    }
+
     return Object.freeze({
       context,
+      readChartDocuments,
+      async openSavedDraftForCorrection(clientId: string, documentId: string, version: string) {
+        requireOperation(clientId, "grid_delete");
+        const draft = (await listChartDocuments(clientId, true)).get(documentId);
+        if (draft?.status !== "In Progress" || draft.version !== version) {
+          throw new SmartCareResponseError("The saved draft could not be confirmed for correction.");
+        }
+        return readSavedEditor(clientId, draft.documentId);
+      },
       requireOperation(clientId: string, operation: SmartCareOperation) {
         requireOperation(clientId, operation);
       },
@@ -291,7 +458,7 @@ var startSmartCareRun = (() => {
         return dispatch(clientId, "catalog_lookup", { requestParametersValues });
       },
       post(clientId: string, operation: SmartCareOperation, fields: Record<string, string>, recordReceipt?: (text: string) => void) {
-        if (operation === "catalog_lookup") {
+        if (operation === "catalog_lookup" || isDocumentsOperation(operation)) {
           stop("scope_denied", operation, "The SmartCare request does not match the approved operation.");
         }
         return dispatch(clientId, operation, fields, recordReceipt);
@@ -311,11 +478,58 @@ var startSmartCareRun = (() => {
   };
 })();
 
-function smartCarePageResponse(page: Document | DocumentFragment) {
-  const field = page.querySelector<HTMLInputElement>('input[id$="_HiddenFieldPageResponse"]');
-  const data = field?.value.match(/^##STARTPAGERESPONSEVALUE##([\s\S]+)##ENDPAGERESPONSEVALUE##$/);
-  if (!data) throw new SmartCareResponseError("SmartCare did not return the page metadata.");
+function smartCarePageResponse(page: Document | DocumentFragment, optional = false) {
+  const fields = page.querySelectorAll<HTMLInputElement>('input[id$="_HiddenFieldPageResponse"]');
+  if (!fields.length && optional) return;
+  const data = fields[0]?.value.match(/^##STARTPAGERESPONSEVALUE##([\s\S]+)##ENDPAGERESPONSEVALUE##$/);
+  if (fields.length !== 1 || !data) throw new SmartCareResponseError("SmartCare did not return unique page metadata.");
   return parseSmartCareObject(data[1]);
+}
+
+function smartCareIdentityMatches(value: unknown, expected: string) {
+  return value === expected || (typeof value === "number" && Number.isSafeInteger(value) && String(value) === expected);
+}
+
+function smartCareResponseFieldsAgree(fields: Record<string, unknown> | undefined, expected: Record<string, string>) {
+  return !fields || Object.entries(expected).every(([name, value]) =>
+    !Object.hasOwn(fields, name) || smartCareIdentityMatches(fields[name], value));
+}
+
+function smartCarePageNumber(content: DocumentFragment, property: "pageCount" | "pageIndex") {
+  const assignment = new RegExp(`\\bdxo\\s*\\.\\s*${property}\\s*=(?!=)[ \\t]*([^;\\r\\n]*)(?:;|$)`, "gm");
+  const values = [...content.querySelectorAll("script")].flatMap(script => [...(script.textContent ?? "").matchAll(assignment)]);
+  const value = values[0]?.[1]?.trim();
+  if (values.length === 1 && /^(?:0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
+}
+
+function smartCareDocumentsGrid(content: DocumentFragment) {
+  const grids = content.querySelectorAll('[id="GridViewDocumentListRadGrid"]');
+  if (grids.length !== 1) throw new SmartCareResponseError("SmartCare did not return a unique Documents grid.");
+  return grids[0];
+}
+
+function collectSmartCareDocuments(grid: Element, documents: Map<string, SmartCareDocument>, seenIds: Set<string>) {
+  for (const link of grid.querySelectorAll<HTMLElement>(".GridLinks, [onclick]")) {
+    const handler = link.getAttribute("onclick") ?? "";
+    const record = handler.match(/^\s*(?:return\s+)?OpenDocument\s*\(\s*\d+\s*,\s*(\d+)\s*,\s*([1-9]\d*)\s*,/);
+    const isDiagnosis = record?.[1] === "978" || link.title.trim() === "Diagnosis Document" ||
+      link.textContent?.trim() === "Diagnosis Document";
+    const row = link.closest("tr");
+    if (isDiagnosis && (!record || record[1] !== "978" || !row)) {
+      throw new SmartCareResponseError("SmartCare returned an unrecognized Diagnosis Document link.");
+    }
+    if (!record || !row) continue;
+    const documentId = record[2];
+    if (seenIds.has(documentId)) throw new SmartCareResponseError("The Documents list changed during pagination.");
+    seenIds.add(documentId);
+    if (!isDiagnosis) continue;
+    const status = cellText(row, 3);
+    const version = cellText(row, 4);
+    if (!status || !/^[1-9]\d*$/.test(version)) {
+      throw new SmartCareResponseError("SmartCare did not return the Diagnosis Document status or version.");
+    }
+    documents.set(documentId, { documentId, status, version });
+  }
 }
 
 function parseSmartCareObject(text: string) {
@@ -328,18 +542,6 @@ function parseSmartCareObject(text: string) {
   throw new SmartCareResponseError("SmartCare returned unrecognized response data.");
 }
 
-async function readSmartCareScreen(
-  run: SmartCareRun, clientId: string, operation: SmartCareOperation, parameters: Record<string, string>,
-) {
-  run.requireOperation(clientId, operation);
-  const history = document.querySelector<HTMLInputElement>("#ctl00_hiddenFieldHistoryXML")!.value;
-  const html = await run.post(clientId, operation, {
-    ajaxRequest: "true", TabIndex: "0", historyId: run.context.historyId, containerChanged: "true",
-    hiddenFieldApplicationHistoryXML: history, CurrentBannerTabIndex: run.context.bannerTab, ...parameters,
-  });
-  return { html, page: new DOMParser().parseFromString(html, "text/html") };
-}
-
 function cellText(row: HTMLTableRowElement, index: number): string {
   const text = row.cells[index]?.textContent;
   if (text == null) throw new SmartCareResponseError("SmartCare returned a grid row with missing columns.");
@@ -347,50 +549,57 @@ function cellText(row: HTMLTableRowElement, index: number): string {
 }
 
 async function readSmartCareDiagnosisEditor(
-  run: SmartCareRun, clientId: string, documentId: string, pendingId?: string,
+  run: SmartCareRun, clientId: string, documentId: string, pendingId: string,
 ) {
-  const chart = `clientId=${clientId}^clientName=${run.context.clientName}`;
-  const pending = pendingId ? `UnsavedChangeId=${pendingId}^DocumentNavigationName=Diagnosis Document^` : "";
-  const { html, page } = await readSmartCareScreen(
-    run, clientId, pendingId ? "pending_editor" : "document_editor", {
-      DFATabIndex: "undefined", requestParametersValues: `${pending}DocumentId=${documentId}^MoreDetail=N^${chart}`,
-    },
-  );
+  run.requireOperation(clientId, "pending_editor");
+  const { historyId, bannerTab, clientName } = run.context;
+  const chart = `clientId=${clientId}^clientName=${clientName}`;
+  const pending = `UnsavedChangeId=${pendingId}^DocumentNavigationName=Diagnosis Document^`;
+  const html = await run.post(clientId, "pending_editor", {
+    ajaxRequest: "true", TabIndex: "0", historyId, containerChanged: "true", CurrentBannerTabIndex: bannerTab,
+    hiddenFieldApplicationHistoryXML: document.querySelector<HTMLInputElement>("#ctl00_hiddenFieldHistoryXML")!.value,
+    DFATabIndex: "undefined", requestParametersValues: `${pending}DocumentId=${documentId}^MoreDetail=N^${chart}`,
+  });
+  const page = new DOMParser().parseFromString(html, "text/html");
   const client = page.querySelector<HTMLInputElement>('input[id$="_Hidden_ClientId"]')?.value;
-  const actualId = html.match(/\\u003cDocumentId\\u003e(\d+)\\u003c\/DocumentId\\u003e/)?.[1];
-  if (client !== clientId || (!pendingId && actualId !== documentId)) {
-    throw new SmartCareResponseError("The editor response did not identify the requested client and document.");
-  }
   const metadata = smartCarePageResponse(page);
-  const document = metadata.ObjectDocumentInformation;
   if (metadata.ErrorInfo || metadata.ErrorHTML) throw new SmartCareResponseError("SmartCare could not load the diagnosis editor.");
-  if (String(document?.DocumentId) !== documentId) {
+  if (client !== clientId || String(metadata.ObjectDocumentInformation?.DocumentId) !== documentId) {
     throw new SmartCareResponseError("The editor response did not identify the requested client and document.");
   }
-  if (pendingId) {
-    if (String(metadata.ClientId) !== clientId || String(metadata.UnsavedChangeId) !== pendingId ||
-        metadata.ScreenWithUnsavedChanges !== "Y") {
-      throw new SmartCareResponseError("SmartCare did not load the requested pending edit.");
-    }
-  } else {
-    if (metadata.ScreenWithUnsavedChanges === "Y" || Number(metadata.UnsavedChangeId ?? 0) !== 0) {
-      throw new SmartCareResponseError("The editor loaded pending work instead of the saved draft.");
-    }
-    if (document.CurrentVersionStatusName !== "In Progress") {
-      throw new SmartCareResponseError("The editor response did not confirm the document is In Progress.");
-    }
+  if (String(metadata.ClientId) !== clientId || String(metadata.UnsavedChangeId) !== pendingId ||
+      metadata.ScreenWithUnsavedChanges !== "Y") {
+    throw new SmartCareResponseError("SmartCare did not load the requested pending edit.");
   }
-  const diagnoses = [...page.querySelectorAll<HTMLTableRowElement>(
-    'tr[id*="_DiagnosisDocumentTabPage_"][id*="_GridViewInsert_DXDataRow"]',
-  )].map(row => ({ icd10: cellText(row, 4), type: cellText(row, 9), severity: cellText(row, 10) }));
-  return { metadata, diagnoses };
+  return { metadata, diagnoses: readSmartCareEditorRows(smartCareEditorRows(page)) };
 }
 
-function smartCareDraftRevision(data: unknown, documentId: string) {
-  if (typeof data !== "string") return;
+function smartCareEditorRows(page: Document | DocumentFragment) {
+  return [...page.querySelectorAll<HTMLTableRowElement>(
+    'tr[id*="_DiagnosisDocumentTabPage_"][id*="_GridViewInsert_DXDataRow"]',
+  )];
+}
+
+function readSmartCareEditorRows(rows: HTMLTableRowElement[]) {
+  return rows.map(row => ({ icd10: cellText(row, 4), type: cellText(row, 9), severity: cellText(row, 10) }));
+}
+
+function smartCareEditorDataset(data: unknown) {
+  if (data === undefined || data === "") return;
+  if (typeof data !== "string") throw new SmartCareResponseError("SmartCare returned an unrecognized editor dataset.");
   const xml = new DOMParser().parseFromString(data, "application/xml");
-  const version = xml.querySelector("DataSetDocumentMaster > DocumentVersions");
-  const document = xml.querySelector("DataSetDocumentMaster > Documents");
+  if (xml.documentElement.localName !== "DataSetDocumentMaster") {
+    throw new SmartCareResponseError("SmartCare returned an unrecognized editor dataset.");
+  }
+  return xml.documentElement;
+}
+
+function smartCareDraftRevision(dataset: Element | undefined, documentId: string) {
+  const versions = dataset?.querySelectorAll(":scope > DocumentVersions");
+  const documents = dataset?.querySelectorAll(":scope > Documents");
+  if (versions?.length !== 1 || documents?.length !== 1) return;
+  const [version] = versions;
+  const [document] = documents;
   if (document?.querySelector("DocumentId")?.textContent !== documentId ||
       version?.querySelector("DocumentId")?.textContent !== documentId) return;
   const values = [version.querySelector("DocumentVersionId")?.textContent,
@@ -433,98 +642,16 @@ async function readSmartCare(input: SmartCareReadbackInput | null | undefined, r
     return { status: "invalid_input", reason: "Diagnosis comparison requires a document ID and diagnosis rows." };
   }
 
-  const chart = `clientId=${id}^clientName=${run.context.clientName}`;
-
-  function listDocuments(page: Document, expectEmpty = false): SmartCareDocument[] {
-    const grid = page.getElementById("GridViewDocumentListRadGrid");
-    if (!grid) throw new SmartCareResponseError("SmartCare did not return the Documents grid.");
-    const documents: SmartCareDocument[] = [];
-    for (const link of grid.querySelectorAll<HTMLElement>(".GridLinks, [onclick]")) {
-      const handler = link.getAttribute("onclick") ?? "";
-      const diagnosisScreen = /,\s*978\s*,/.test(handler);
-      const isDiagnosis = diagnosisScreen || link.title.trim() === "Diagnosis Document" ||
-        link.textContent?.trim() === "Diagnosis Document";
-      const row = link.closest("tr");
-      if (expectEmpty && row && (isDiagnosis || /\bOpenDocument\s*\(\s*\d+\s*,\s*\d+\s*,\s*[1-9]\d*\s*,/.test(handler))) {
-        throw new SmartCareResponseError("SmartCare Documents pagination reports zero pages for a grid containing saved documents.");
-      }
-      if (!isDiagnosis) continue;
-
-      const documentId = handler.match(/,\s*978\s*,\s*([1-9]\d*)\s*,/)?.[1];
-      if (!documentId || !row) throw new SmartCareResponseError("SmartCare returned an unrecognized Diagnosis Document link.");
-      const status = cellText(row, 3);
-      const version = cellText(row, 4);
-      if (!status || !version) throw new SmartCareResponseError("SmartCare did not return the Diagnosis Document status or version.");
-      documents.push({ documentId, status, version });
-    }
-    return documents;
-  }
-
-  async function listAllDates(): Promise<SmartCareDocument[]> {
-    const documents = new Map<string, SmartCareDocument>();
-    let pageCount = 1;
-    for (let index = 0; index < pageCount; index++) {
-      const filters = [
-        "ClinicianName=0", "HiddenFieldAutoSearchStaffId=", "StaffName=", "category=", "DocumentNavigationId=",
-        "BannerName=", "Status=1", "DueDays=10", "DocumentsCategory=", "CustomFilter=18", "DateFilter=112",
-        "IncludeErroredDocument=N", "FromDate=", "ToDate=", "IncludeExternalDocument=N", "sortExpression=EffectiveDate desc",
-        `currentPage=${index}`, "ListpageState=E",
-      ];
-      const result = await readSmartCareScreen(run, id, "documents_page", {
-        TabIndex: "", UCName: "/ActivityPages/Client/ListPages/DocumentList.ascx",
-        VerboseData: "undefined", containerChanged: "undefined", requestParametersValues: `filterValues=${filters.join("#")}`,
-      });
-      const count = result.html.match(/\bdxo\.pageCount=(\d+);/)?.[1];
-      const position = result.html.match(/\bdxo\.pageIndex=(\d+);/)?.[1];
-      if (String(smartCarePageResponse(result.page).ClientId) !== id || position !== String(index) || count === undefined ||
-          (index > 0 && Number(count) !== pageCount)) {
-        throw new SmartCareResponseError("SmartCare did not confirm the chart and Documents pagination.");
-      }
-      pageCount = Number(count);
-      for (const entry of listDocuments(result.page, pageCount === 0)) {
-        if (documents.has(entry.documentId)) throw new SmartCareResponseError("The Documents list changed during pagination.");
-        documents.set(entry.documentId, entry);
-      }
-    }
-    return [...documents.values()];
-  }
-
-  async function readDocuments() {
-    const list = await readSmartCareScreen(run, id, "documents_list", {
-      UCName: "",
-      VerboseData: "",
-      requestParametersValues: `DocumentNavigationName=Documents^${chart}`,
-    });
-    return allDates ? listAllDates() : listDocuments(list.page);
-  }
-
   try {
-    const documents = await readDocuments();
-    if (!targetDocument) return { status: "listed", clientId: id, documents };
-
-    const entry = documents.find(item => item.documentId === targetDocument);
-    if (!entry) return { status: "not_in_list_response", clientId: id, documentId: targetDocument, documents };
-    if (entry.status !== "In Progress") return { status: "not_in_progress", clientId: id, document: entry };
-
-    const { metadata, diagnoses: rows } = await readSmartCareDiagnosisEditor(run, id, targetDocument);
-    // The editor confirms identity, status and rows. Confirm the version against a fresh Documents list.
-    const confirmedDocuments = await readDocuments();
-    const confirmed = confirmedDocuments.find(item => item.documentId === targetDocument);
-    if (!confirmed || confirmed.status !== entry.status || confirmed.version !== entry.version) {
-      throw new SmartCareResponseError("The Diagnosis Document status or version changed between the Documents list and editor reads.");
-    }
-    const readback = { clientId: id, document: confirmed, diagnoses: rows };
-    if (!diagnoses) {
-      const revision = smartCareDraftRevision(metadata.PageDataSetXml, targetDocument);
-      return { status: "read", ...readback, documents: confirmedDocuments, ...(revision ? { revision } : {}) };
-    }
-
+    const result = await run.readChartDocuments(id, Boolean(allDates), targetDocument);
+    if (result.status !== "read" || !diagnoses) return result;
+    const { document, diagnoses: rows } = result;
     const match = rows.length === diagnoses.length && rows.every((actual, index) => {
       const expected = diagnoses[index];
       return actual.icd10 === expected.icd10.trim().toUpperCase() && actual.type === expected.type &&
         actual.severity === (expected.severity ?? "");
     });
-    return { status: match ? "verified" : "mismatch", ...readback };
+    return { status: match ? "verified" : "mismatch", clientId: id, document, diagnoses: rows };
   } catch (error) {
     if (error instanceof SmartCareContextError) return error.failure;
     const reason = error instanceof SmartCareResponseError ? error.message : "The SmartCare readback could not be confirmed.";
