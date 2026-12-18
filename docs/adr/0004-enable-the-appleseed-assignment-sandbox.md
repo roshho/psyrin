@@ -1,0 +1,9 @@
+# Enable the Appleseed assignment sandbox
+
+The assignment requires writing unsigned Diagnosis Documents in the live training portal. ADR 0003's generic policy expected server scope and receipt fields the sandbox does not return. Keeping that policy empty for every deployment prevented the assignment from running.
+
+The browser bundle has one built-in assignment profile. It checks the precise HTTPS origin and application path, the Appleseed training organization banner, the supplied operator’s SmartCare ID, and the handout’s assigned chart IDs. The browser does not send other requests on opening the panel. The bookmark embeds the locally built bundle, so the same authenticated tab can run it without an external script host. Each HTTP operation has a fixed destination and action. The browser blocks redirects and checks the active session and chart before and after each operation. The sandbox requires a same-origin referrer for these requests.
+
+The assignment runner checks SmartCare’s actual responses. It accepts the pending ID returned to its own autosave only after opening that exact item in the approved chart and comparing all ordered rows. The final receipt and independent scoped editor and Documents reads confirm the saved document. The runner uses SmartCare's already-open Unsaved Changes list for operator-assisted review and leaves the account-wide HTTP list and pending-delete operations disabled. A lost final-save receipt can satisfy an identical request through verified read-only validation, but cannot authorize edits to the discovered draft.
+
+This is an assignment-specific browser guard. A dedicated profile reduces shared-session races. SmartCare still controls server-side authorization, and the training trials cannot certify segregation inside the vendor’s backend or atomic concurrency behavior. The general deployment policy still follows [ADR 0003](0003-require-reviewed-evidence-for-smartcare-operations.md).

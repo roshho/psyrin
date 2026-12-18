@@ -13,17 +13,18 @@ npm test
 
 `npm test` builds the browser bundle at `dist/smartcare.js` and runs the filing and recovery tests against simulated SmartCare responses. The tests run entirely in Node.js. To rebuild just the browser files after installing dependencies, run `npm run build`.
 
-## Open the panel in SmartCare
+## File in the live training sandbox
 
-The default build ships with an empty deployment policy and sends zero requests to SmartCare. In a signed-in chart the panel shows **SmartCare deployment scope is unverified** and disables the file picker and submit button. Integration-owner approval can enable exact catalog lookup and chart-scoped Documents readback. Live filing and recovery require further operation-specific verification. See the [request inventory](docs/smartcare-request-inventory.md).
+1. Run `npm ci` and `npm run build`. Open [the generated launcher](dist/open-smartcare-panel.html) in Chromium and drag **SmartCare filing panel** to the bookmarks bar.
+2. Sign in to the [Appleseed training portal](https://dtappleseedsc.smartcarenet.com/AppleseedSmartcareTrain) with the assignment account in a dedicated browser profile. Open the intended client chart and review its Flag Alert and Unsaved Changes in SmartCare.
+3. Click the bookmark in that tab. Choose your [diagnosis JSON](#diagnosis-json), confirm the chart review, and click **File unsigned draft**.
+4. Check the reported document ID in SmartCare's **Documents** list. A successful run independently verifies the exact diagnosis rows and **In Progress** status. Submit the same file again to verify the same ID.
 
-1. Build the browser files using the commands above.
-2. In a Chromium browser with Web Locks support, sign in to the [SmartCare training portal](https://dtappleseedsc.smartcarenet.com/AppleseedSmartcareTrain) using the sandbox credentials from the handout. Open the intended client chart and review any Flag Alert.
-3. Paste the contents of `dist/smartcare.js` into the developer console in that same tab. The panel opens automatically and reads the chart context from the signed-in session.
+The browser runner reuses the tab's authenticated session and sends direct same-origin SmartCare HTTP requests. The exact training URL, organization banner, assigned operator and chart IDs constrain the live build. The bookmark embeds the local bundle and sends no requests by opening the panel. Preserve your browser profile across retries so the filing checkpoint remains available. [Scope and operation details](docs/smartcare-request-inventory.md)
 
 ## Diagnosis JSON
 
-The simulated workflow uses the same input format as the browser panel and TypeScript API. This is the example for training client A.
+The browser panel, TypeScript API, and simulator use the same input. This is the example for training client A.
 
 ```json
 {
@@ -46,23 +47,21 @@ Keep `clientId` a string and list diagnoses in document order. Omit `severity` t
 import { fileDiagnosisDraft, type SmartCareFilingInput } from "./dist/smartcare-api.mjs";
 
 export async function fileReviewedDiagnoses(reviewedOutput: SmartCareFilingInput) {
-  return fileDiagnosisDraft(reviewedOutput);
+  return fileDiagnosisDraft(reviewedOutput, { reviewedAssignmentPending: true });
 }
 ```
 
 Pass the same `{ clientId, diagnoses }` object as the JSON example above. The call reads that object directly and resolves to the filing result. Use `status` to decide how to proceed. Both `filed` and `already_filed` include the verified `documentId`. A changed input can include `checkpointChanges`, and `recovery_required` includes a `reason` and may include `pendingReviewId` for clinician review.
 
-An optional second argument accepts `onTiming` for progress and request timings. After a clinician has verified and discarded the pending item described under [Verify the result](#verify-the-result), pass `confirmedDiscardedPendingId` with the reported ID on the corrected retry. A server-side workflow can hand the diagnosis object to its browser integration to make the call using the clinician's SmartCare session.
+Pass `reviewedAssignmentPending: true` after the operator reviews the native Unsaved Changes list for the chart. The optional `onTiming` callback provides progress and request timings. After reviewing and discarding an identified pending item in SmartCare, reopen Unsaved Changes and pass `confirmedDiscardedPendingId` with that item’s ID on the corrected retry.
 
 ## Verify the result
 
-These statuses describe the guarded filing workflow exercised by the local simulations. The [training findings](docs/smartcare-exploration.md) document earlier training runs separately.
-
-- `filed` reports the ID of a validated In Progress draft after independent readback. `already_filed` confirms the same draft on an identical rerun with its recorded filing checkpoint. In training, client A filed document `346618` and the identical rerun returned the same ID. [Assignment results](docs/smartcare-exploration.md#assignment-runs)
+- `filed` reports the ID of a validated In Progress draft after independent readback. `already_filed` confirms an identical rerun or an exact existing draft after training validation and fresh readback. [Assignment results](docs/smartcare-exploration.md#live-bookmark-run)
 - `filing_blocked` or `draft_conflict` can mean there is existing pending work, a conflicting draft, or an exact draft whose validation evidence is unavailable in this profile. Review the current Documents and Unsaved Changes lists.
 - `recovery_required` means the outcome needs review. Reopen the original deployment, clinic, and chart with the same operator and browser profile. Preserve the filing checkpoint. If Psyrin identifies a pending item for review, compare the chart and ordered rows with the original input before discarding it in SmartCare. For an unconfirmed save, review Documents and Unsaved Changes in SmartCare. [Manual recovery steps](docs/smartcare-manual-workflow.md#6-recover-from-a-lost-session-stalled-save-or-interrupted-edit)
 
-In-place corrections, standalone validation of an existing draft, and automated pending-item deletion require their own server-side scope and effect guarantees. Use the clinician's SmartCare workflow for those actions until the operations are approved.
+Use SmartCare to make in-place corrections to a completed filing or discard a verified pending item. An uncertain save stops for review if the stored result cannot be verified safely.
 
 The bundle exposes `smartCareOpenPanel()` to reopen the panel, `smartCarePreflight()` for read-only checks, and `smartCareFile(file)` for a `File` or JSON `Blob`. Use `smartCareReadback({ clientId: "14824", allDates: true })` to verify the all-date list. Add a `documentId` and the input's `diagnoses` to compare the stored rows.
 

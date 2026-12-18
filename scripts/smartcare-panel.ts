@@ -79,7 +79,7 @@ declare var smartCareOpenPanel: () => void;
           <p id="chart"></p>
           <label>Diagnosis JSON <input type="file" accept=".json,application/json" required></label>
           <label class="check"><input id="chart-reviewed" type="checkbox" required>
-            <span>I checked this chart and reviewed any Flag Alert.</span>
+            <span id="chart-review-label">I checked this chart and reviewed any Flag Alert.</span>
           </label>
           <div id="recovery" hidden>
             <p id="recovery-instructions"></p>
@@ -116,6 +116,7 @@ declare var smartCareOpenPanel: () => void;
     const form = panel.querySelector("form")!;
     const file = panel.querySelector<HTMLInputElement>('input[type="file"]')!;
     const reviewed = panel.querySelector<HTMLInputElement>("#chart-reviewed")!;
+    const reviewLabel = panel.querySelector<HTMLElement>("#chart-review-label")!;
     const discardConfirmed = panel.querySelector<HTMLInputElement>("#discard-confirmed")!;
     const discardInstructions = panel.querySelector<HTMLElement>("#recovery-instructions")!;
     const recovery = panel.querySelector<HTMLElement>("#recovery")!;
@@ -156,16 +157,21 @@ declare var smartCareOpenPanel: () => void;
       let scope: SmartCareFilingScope | undefined;
       let next = "";
       let scopeMessage = "Open a signed-in SmartCare training chart.";
+      let assignment = false;
       if (/^[1-9]\d*$/.test(id)) {
         try {
           const run = startSmartCareRun("check_chart");
           const verified = run.filingScope(id);
           next = run.chartConfirmation(id);
           scope = verified;
+          assignment = run.assignment;
         } catch (error) {
           if (error instanceof SmartCareContextError) scopeMessage = error.message;
         }
       }
+      reviewLabel.textContent = assignment
+        ? "I checked this chart, any Flag Alert, and Unsaved Changes in SmartCare."
+        : "I checked this chart and reviewed any Flag Alert.";
       if (next !== chartKey) {
         invalidateConfirmation();
         chartKey = next;
@@ -223,6 +229,7 @@ declare var smartCareOpenPanel: () => void;
         progress.showModal();
         const result = await globalThis.smartCareFile(selected, {
           confirmedChart,
+          reviewedAssignmentPending: true,
           confirmedDiscardedPendingId,
           onCheckpointWarning(_clientId, changes) {
             checkpointList.replaceChildren(...changes.map(change => {
