@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openTab, loadPanel, loadModule, catalogApproval } = require("./helpers/smartcare-browser.cjs");
+const { openTab, loadPanel, loadModule, catalogApproval, documentGrid, metadata, editor } = require("./helpers/smartcare-browser.cjs");
 
 const diagnoses = [{ icd10: "A01.0", type: "Primary" }];
 const input = { clientId: "4101", diagnoses };
@@ -157,7 +157,7 @@ test("catalog-only approval blocks standalone readback and console filing", asyn
   assert.deepEqual(requests, []);
 });
 
-test("a deployment policy cannot enable operations whose scope checks have yet to ship", async t => {
+test("ordinary operation approval cannot substitute for Documents server scope evidence", async t => {
   const account = catalogApproval.accounts[81];
   const approval = { ...catalogApproval, accounts: { 81: {
     ...account, operationEvidence: { ...account.operationEvidence, documents_list: "Simulated operation evidence" },
@@ -168,6 +168,190 @@ test("a deployment policy cannot enable operations whose scope checks have yet t
   assert.equal(result.status, "scope_denied");
   assert.equal(result.operation, "documents_list");
   assert.deepEqual(requests, []);
+});
+
+const savedDraft = {
+  documentId: "731", status: "In Progress", version: "2",
+  diagnoses: [{ ...diagnoses[0], severity: "" }, { icd10: "B01.0", type: "Additional", severity: "Low" }],
+};
+const earlierDocument = { documentId: "732", name: "Progress Note", status: "Signed", version: "1" };
+const otherClinic = "Other synthetic clinic";
+const otherDraft = { ...savedDraft, diagnoses: [{ icd10: "Z99.8", type: "Primary", severity: "High" }] };
+const documentsScope = { serverScope: "Synthetic server restricts this operation to the enrolled chart.", clinicIdentity: "metadata" };
+const documentsApproval = {
+  ...catalogApproval,
+  accounts: { 81: { ...catalogApproval.accounts[81], operationEvidence: {
+    ...catalogApproval.accounts[81].operationEvidence,
+    documents_list: documentsScope, documents_page: documentsScope, document_editor: documentsScope,
+  } } },
+};
+
+function documentsTab(t, { approval = documentsApproval, change = (_operation, html) => html } = {}) {
+  const operations = [];
+  const { tab, requests } = catalogTab(t, { config: { approval }, respond(url, options) {
+    const parameters = options.body.get("requestParametersValues");
+    const scope = { ClinicId: documentsApproval.clinic, ClientId: input.clientId };
+    let operation;
+    let html;
+    if (url.pathname.endsWith("List.aspx") && options.body.get("action") === "") {
+      operation = "open";
+      html = metadata(scope) + documentGrid([earlierDocument]);
+    } else if (url.pathname.endsWith("List.aspx") && options.body.get("action") === "FilterListPageData") {
+      const page = parameters.match(/#currentPage=(\d+)#/)?.[1];
+      operation = `page ${page}`;
+      html = metadata(scope) + documentGrid([page === "0" ? earlierDocument : savedDraft]) +
+        `<script>dxo.pageCount=2;dxo.pageIndex=${page};</script>`;
+    } else if (url.pathname.endsWith("Documents.aspx") && options.body.get("action") === "") {
+      operation = "editor";
+      html = editor(savedDraft, input.clientId, { ...scope, PageDataSetXml: `<DataSetDocumentMaster>
+        <Documents><DocumentId>731</DocumentId><ModifiedDate>2026-04-01T18:15:00</ModifiedDate></Documents>
+        <DocumentVersions><DocumentId>731</DocumentId><DocumentVersionId>290</DocumentVersionId><RevisionNumber>2</RevisionNumber>
+          <ModifiedDate>2026-04-01T18:15:00</ModifiedDate></DocumentVersions>
+      </DataSetDocumentMaster>` });
+    } else if (url.pathname.endsWith("ICDTenDiagnosisDocumentHandler.ashx")) {
+      operation = "catalog";
+      html = JSON.stringify([mapping]);
+    } else {
+      operation = "unexpected request";
+    }
+    operations.push(operation);
+    return { status: 200, text: async () => change(operation, html, scope) };
+  } });
+  return { tab, requests, operations };
+}
+
+test("a read-authorized operator verifies ordered rows on a later Documents page without writes", async t => {
+  const { tab, requests, operations } = documentsTab(t);
+  const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731" });
+
+  assert.deepEqual(structuredClone(result), {
+    status: "read", clientId: "4101", document: { documentId: "731", status: "In Progress", version: "2" },
+    documents: [{ documentId: "731", status: "In Progress", version: "2" }], diagnoses: savedDraft.diagnoses,
+    revision: '["290","2","2026-04-01T18:15:00","2026-04-01T18:15:00"]',
+  });
+  assert.deepEqual(operations, ["open", "page 0", "page 1", "editor", "open", "page 0", "page 1"]);
+  const [list, page, , record] = requests.map(request => request.options.body);
+  assert.equal(list.get("requestParametersValues"), "DocumentNavigationName=Documents^clientId=4101^clientName=Synthetic chart");
+  assert.match(page.get("requestParametersValues"), /#DateFilter=112#.*#FromDate=#ToDate=#.*#currentPage=0#/);
+  assert.equal(record.get("requestParametersValues"), "DocumentId=731^MoreDetail=N^clientId=4101^clientName=Synthetic chart");
+  assert.equal(tab.localStorage.length, 0);
+});
+
+for (const [name, operation, expectedOperation, expectedRequests, foreign] of [
+  ["a wrong-chart initial list", "open", "documents_list", ["open"],
+    scope => metadata({ ...scope, ClientId: "8901" }) + documentGrid([otherDraft])],
+  ["a Documents response identifying a different screen", "open", "documents_list", ["open"],
+    scope => metadata({ ...scope, ScreenId: 978 }) + documentGrid([otherDraft])],
+  ["a later page from the other clinic with an overlapping client and document ID", "page 1", "documents_page",
+    ["open", "page 0", "page 1"], scope => metadata({ ...scope, ClinicId: otherClinic }) + documentGrid([otherDraft]) +
+      "<script>dxo.pageCount=2;dxo.pageIndex=1;</script>"],
+  ["a later page with no expected clinic evidence", "page 1", "documents_page", ["open", "page 0", "page 1"],
+    scope => metadata({ ClientId: scope.ClientId }) + documentGrid([otherDraft]) +
+      "<script>dxo.pageCount=2;dxo.pageIndex=1;</script>"],
+  ["the other clinic's editor with overlapping client and document IDs", "editor", "document_editor",
+    ["open", "page 0", "page 1", "editor"], scope => editor(otherDraft, scope.ClientId, { ...scope, ClinicId: otherClinic })],
+  ["an editor with no expected clinic evidence", "editor", "document_editor", ["open", "page 0", "page 1", "editor"],
+    scope => editor(otherDraft, scope.ClientId)],
+  ["an editor with a different document in its serialized data", "editor", "document_editor",
+    ["open", "page 0", "page 1", "editor"], scope => editor(otherDraft, scope.ClientId, scope)
+      .replace(String.raw`\u003cDocumentId\u003e731`, String.raw`\u003cDocumentId\u003e8999`)],
+  ["an editor whose dataset contradicts the document and clinic metadata", "editor", "document_editor",
+    ["open", "page 0", "page 1", "editor"], scope => editor(otherDraft, scope.ClientId, { ...scope,
+      PageDataSetXml: `<DataSetDocumentMaster><Documents><DocumentId>8999</DocumentId><ClinicId>${otherClinic}</ClinicId>
+        </Documents></DataSetDocumentMaster>`,
+    })],
+]) {
+  test(`readback stops on ${name} and returns only redacted diagnostics`, async t => {
+    const { tab, operations } = documentsTab(t, {
+      change: (actual, html, scope) => actual === operation ? foreign(scope) : html,
+    });
+    const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731" });
+
+    assert.equal(result.status, "scope_denied");
+    assert.equal(result.operation, expectedOperation);
+    assert.equal(result.phase, "verify");
+    assert.match(result.runRef, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(Object.keys(result).sort(), ["operation", "phase", "reason", "runRef", "status"]);
+    assert.equal(result.reason, "SmartCare did not confirm the authorized response scope.");
+    assert.deepEqual(operations, expectedRequests);
+    assert.equal(tab.localStorage.length, 0);
+  });
+}
+
+for (const [name, pagination] of [
+  ["a count beyond the request limit", "dxo.pageCount=101;dxo.pageIndex=0;"],
+  ["more than one page count", "dxo.pageCount=2;dxo.pageIndex=0;dxo.pageCount=3;"],
+]) {
+  test(`readback refuses to continue pagination on ${name}`, async t => {
+    const { tab, operations } = documentsTab(t, {
+      change: (operation, html) => operation === "page 0" ? html.replace(/<script>.*?<\/script>/, `<script>${pagination}</script>`) : html,
+    });
+    const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true });
+
+    assert.equal(result.status, "readback_failed");
+    assert.match(result.reason, /Documents pagination/);
+    assert.deepEqual(operations, ["open", "page 0"]);
+  });
+}
+
+test("a caller-supplied document ID cannot send an editor request without a matching list record", async t => {
+  const { tab, operations } = documentsTab(t);
+  const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "8999" });
+
+  assert.equal(result.status, "not_in_list_response");
+  assert.deepEqual(operations, ["open", "page 0", "page 1"]);
+});
+
+test("readback withholds editor rows when the fresh listing cannot corroborate the version", async t => {
+  let editorRead = false;
+  const { tab, operations } = documentsTab(t, { change(operation, html, scope) {
+    if (operation === "editor") editorRead = true;
+    return editorRead && operation === "page 1" ? metadata(scope) + documentGrid([{ ...savedDraft, version: "3" }]) +
+      "<script>dxo.pageCount=2;dxo.pageIndex=1;</script>" : html;
+  } });
+  const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731" });
+
+  assert.equal(result.status, "readback_failed");
+  assert.match(result.reason, /status or version changed/);
+  assert.equal(result.diagnoses, undefined);
+  assert.deepEqual(operations, ["open", "page 0", "page 1", "editor", "open", "page 0", "page 1"]);
+});
+
+test("readback cannot report an empty draft from an editor response with no diagnosis grid", async t => {
+  const { tab, operations } = documentsTab(t, {
+    change: (operation, html) => operation === "editor" ? html.replace(/<table[\s\S]*<\/table>/, "") : html,
+  });
+  const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true, documentId: "731" });
+
+  assert.equal(result.status, "readback_failed");
+  assert.match(result.reason, /diagnosis grid/);
+  assert.deepEqual(operations, ["open", "page 0", "page 1", "editor"]);
+});
+
+test("readback stops when the chart history changes while reading a Documents page", async t => {
+  const { tab, operations } = documentsTab(t, { change(operation, html) {
+    if (operation === "page 0") tab.document.getElementById("ctl00_hiddenFieldHistoryXML").value = "<DifferentHistory/>";
+    return html;
+  } });
+  const result = await tab.smartCareReadback({ clientId: input.clientId, allDates: true });
+
+  assert.equal(result.status, "session_unavailable");
+  assert.equal(result.operation, "documents_page");
+  assert.deepEqual(operations, ["open", "page 0"]);
+});
+
+test("standalone preflight and read-only filing stop without writes or checkpoint changes", async t => {
+  const { tab, operations } = documentsTab(t);
+  const preflight = await tab.smartCarePreflight(file);
+  assert.equal(preflight.status, "draft_conflict");
+  assert.equal(preflight.reason, "The saved draft differs from the requested diagnoses.");
+  assert.deepEqual(operations, ["open", "page 0", "page 1", "catalog", "open", "page 0", "page 1", "editor", "open", "page 0", "page 1"]);
+
+  const filing = await tab.smartCareFile(file);
+  assert.equal(filing.status, "scope_denied");
+  assert.equal(filing.operation, "pending_editor");
+  assert.equal(operations.length, 11);
+  assert.equal(tab.localStorage.length, 0);
 });
 
 test("a diagnosis string cannot add action or catalog parameters", async t => {
