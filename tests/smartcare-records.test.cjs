@@ -585,7 +585,7 @@ test("an identical rerun preserves both drafts when another Diagnosis Document i
   assert.equal(chart.writes.length, writes);
 });
 
-test("changed input preserves a verified filing when in-place correction and restoration lack proof", async t => {
+test("changed input preserves a verified filing when the stored draft revision is unavailable", async t => {
   const clientId = scratchClientId;
   const documentId = scratchDocumentId;
   const chart = simulateSmartCare(t, { clientId, nextDocumentId: documentId, saved: [signedDocument] });
@@ -601,7 +601,7 @@ test("changed input preserves a verified filing when in-place correction and res
   assert.equal(result.status, "draft_conflict");
   assert.equal(result.clientId, clientId);
   assert.deepEqual(structuredClone(result.documentIds), [documentId]);
-  assert.match(result.reason, /direct HTTP proof of a saved in-place correction and restoration/);
+  assert.match(result.reason, /stored draft revision needed to verify a correction/);
   const retryReads = chart.reads.slice(reads);
   assert.ok(retryReads.some(read => read.kind === "editor" && read.documentId === documentId));
   assert.ok(retryReads.some(read => read.kind === "pending list"));

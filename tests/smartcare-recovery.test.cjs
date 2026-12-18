@@ -28,17 +28,40 @@ function diagnosisFile(rows) {
   return new Blob([JSON.stringify({ clientId, diagnoses: rows })]);
 }
 
-function trainingFixture(t) {
+function trainingFixture(t, { pendingEvidence = false, savedEvidence = false } = {}) {
   const documents = new Map([[signed.documentId, { ...signed }]]);
   const pending = new Map();
   const storage = new Map();
   const events = [];
   let grid = [];
+  let editableDocument;
+  let gridIds = [];
+  let modification = 0;
   let nextDocument = 701;
   let nextPending = 201;
   let timestamp = "tab-1";
   let activeTab;
   const fixture = { documents, pending, storage, events };
+
+  function editorMetadata(record, pendingId = "0") {
+    const documentId = record.documentId;
+    const versionId = documentId === "0" ? "-1" : "501";
+    const modified = record.modified ?? "2026-12-17T00:00:00.000-05:00";
+    const rows = record.rows.map((_, index) => `<DocumentDiagnosisCodes><DocumentDiagnosisCodeId>${index + 101}</DocumentDiagnosisCodeId>
+      <DocumentVersionId>${versionId}</DocumentVersionId></DocumentDiagnosisCodes>`);
+    return {
+      ClientId: clientId, UnsavedChangeId: pendingId, ScreenWithUnsavedChanges: pendingId === "0" ? null : "Y",
+      UnsavedConcurrency: "False",
+      ObjectDocumentInformation: {
+        DocumentId: documentId, DocumentVersionId: versionId, CurrentVersionStatusName: record.status, Author: "Operator",
+      },
+      PageDataSetXml: `<DataSetDocumentMaster><Documents><DocumentId>${documentId}</DocumentId>
+        <AuthorId>1</AuthorId><ModifiedDate>${modified}</ModifiedDate></Documents>
+        <DocumentVersions><DocumentId>${documentId}</DocumentId><DocumentVersionId>${versionId}</DocumentVersionId>
+        <RevisionNumber>1</RevisionNumber><ModifiedDate>${modified}</ModifiedDate></DocumentVersions>
+        ${rows.join("")}</DataSetDocumentMaster>`,
+    };
+  }
 
   function tab() {
     const browser = openTab(t, {
@@ -79,10 +102,29 @@ function trainingFixture(t) {
               metadata({ ClientId: clientId }) + (fixture.incompleteList ? "" : "<script>dxo.pageCount=1; dxo.pageIndex=0;</script>");
             break;
           case "editor": {
-            const draft = documents.get(documentId);
-            data = editor({ ...draft, diagnoses: draft.rows }, clientId);
+            const pendingId = parameters.get("UnsavedChangeId");
+            const edit = pendingId && pendingEvidence ? pending.get(pendingId) : undefined;
+            if (edit) {
+              const draft = documents.get(documentId);
+              const record = { ...draft, documentId, rows: edit.rows };
+              data = editor({ ...record, diagnoses: record.rows, metadata: editorMetadata(record, pendingId) }, clientId);
+            } else {
+              const draft = documents.get(documentId);
+              if (savedEvidence) {
+                editableDocument = documentId;
+                grid = structuredClone(draft.rows);
+                gridIds = grid.map((_, index) => String(index + 101));
+              }
+              data = editor({ ...draft, diagnoses: draft.rows, metadata: savedEvidence ? editorMetadata(draft) : undefined }, clientId);
+            }
             break;
           }
+          case "validatedocument":
+            assert.ok(savedEvidence);
+            assert.ok(documents.has(parameters.get("documentId")));
+            data = metadata({ Action: "validatedocument", RequestProcessed: true, ClientId: clientId, ScreenId: 978, HistoryId: "2",
+              UnsavedChangeId: 0, ValidationInfoHTML: fixture.readOnlyValidationError ?? "", ErrorInfo: "", ErrorHTML: "", WarningInfoHTML: null });
+            break;
           case "GetUnsavedChangesList": {
             const listed = [...pending.values()].filter(item => item.id !== fixture.omittedPendingId);
             data = JSON.stringify({ UnsavedChangeId: 0, UnsavedChangeHTML: listed.map(item =>
@@ -91,19 +133,33 @@ function trainingFixture(t) {
           }
           case "new":
             grid = [];
+            gridIds = [];
+            editableDocument = undefined;
             data = metadata({ ClientId: clientId, ObjectDocumentInformation: { DocumentId: 0, Author: "Operator" },
               PageDataSetXml: "<DataSetDocumentMaster><Documents><AuthorId>1</AuthorId></Documents></DataSetDocumentMaster>" });
             break;
           case "InsertCustomGrid": {
-            const { icd10, type, severity, order } = parseDiagnosisRow(browser, body);
+            const { icd10, type, severity, order } = parseDiagnosisRow(browser, body, editableDocument ? "501" : "-1");
             assert.equal(order, grid.length + 1);
             grid.push({ icd10, type, severity });
+            gridIds.push("");
             data = metadata({ ErrorInfo: "" }) + `<div>${icd10}</div>`;
+            break;
+          }
+          case "DeleteCustomGrid": {
+            const index = gridIds.indexOf(body.get("PrimaryKeyValue"));
+            assert.ok(editableDocument && index >= 0);
+            grid.splice(index, 1);
+            gridIds.splice(index, 1);
+            data = metadata({ ErrorInfo: "" });
             break;
           }
           case "Autosave": {
             const id = String(nextPending++);
-            pending.set(id, { id, client: clientId, screen: "978", documentId: "0", rows: [...grid] });
+            const token = pendingEvidence ? body.get("CustomScreenFilters").split("=")[1] : undefined;
+            const record = { id, client: clientId, screen: "978", documentId: editableDocument ?? "0", rows: [...grid] };
+            if (token) record.token = token;
+            pending.set(id, record);
             data = JSON.stringify({ UnsavedChangeId: id });
             break;
           }
@@ -115,9 +171,15 @@ function trainingFixture(t) {
             const pendingId = parameters.get("UnsavedChangeId");
             const rows = pending.get(pendingId).rows;
             pending.delete(pendingId);
-            const id = fixture.rejectBeforeSave ? "0" : String(nextDocument++);
-            if (id !== "0") documents.set(id, { documentId: id, status: "In Progress", version: "1", rows });
+            const target = parameters.get("documentId");
+            const id = fixture.rejectBeforeSave ? "0" : target === "0" ? String(nextDocument++) : target;
+            if (id !== "0") {
+              const record = { documentId: id, status: "In Progress", version: "1", rows };
+              if (savedEvidence) record.modified = `2026-12-17T00:00:00.${String(++modification).padStart(3, "0")}-05:00`;
+              documents.set(id, record);
+            }
             data = metadata({
+              ...(savedEvidence && documents.has(id) ? editorMetadata(documents.get(id)) : {}),
               ClientId: clientId, ObjectDocumentInformation: { DocumentId: id, CurrentVersionStatusName: id === "0" ? "New" : "In Progress" },
               ValidationInfoHTML: fixture.validationError ?? "", WarningInfoHTML: "", ErrorInfo: "", ErrorHTML: "",
             });
@@ -150,6 +212,140 @@ const freshCheckpoint = {
   baseline: JSON.stringify([[signed.documentId, signed.status, signed.version]]),
   inputHash: "a".repeat(64),
 };
+
+test("a lost autosave is recovered only after SmartCare returns its filing reference and original rows", async t => {
+  const fixture = trainingFixture(t, { pendingEvidence: true });
+  fixture.afterResponse = operation => {
+    if (operation === "Autosave") {
+      fixture.replaceSession();
+      throw new TypeError("The autosave response was lost as the session changed.");
+    }
+  };
+  const interrupted = await fixture.tab().smartCareFile(diagnosisFile(diagnoses));
+  assert.equal(interrupted.status, "recovery_required");
+  assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).awaiting, "autosave");
+  assert.deepEqual([...fixture.pending.keys()], ["201"]);
+  delete fixture.afterResponse;
+  const browser = fixture.tab();
+  const result = await browser.smartCareFile(diagnosisFile(corrected));
+  assert.equal(result.status, "filed");
+  assert.deepEqual([...fixture.documents.keys()], [signed.documentId, "701"]);
+  assert.equal(fixture.pending.size, 0);
+  assert.equal(fixture.events.filter(operation => operation === "DeleteUnsavedChangesById").length, 1);
+  assert.equal((await browser.smartCareReadback({ clientId, documentId: "701", diagnoses: corrected })).status, "verified");
+});
+
+test("the same pending reference does not authorize discarding changed rows", async t => {
+  const fixture = trainingFixture(t, { pendingEvidence: true });
+  fixture.afterResponse = operation => {
+    if (operation === "Autosave") {
+      fixture.pending.get("201").rows[0].severity = "High";
+      throw new TypeError("The autosave response was lost.");
+    }
+  };
+  const browser = fixture.tab();
+  const result = await browser.smartCareFile(diagnosisFile(diagnoses));
+  assert.equal(result.status, "recovery_required");
+  assert.match(result.reason, /pending item's ordered diagnosis rows differ/);
+  assert.equal(fixture.pending.get("201").rows[0].severity, "High");
+  assert.equal(fixture.events.includes("DeleteUnsavedChangesById"), false);
+  assert.equal(fixture.documents.size, 1);
+});
+
+test("read-only validation accepts an existing exact draft without recording ownership", async t => {
+  const fixture = trainingFixture(t, { savedEvidence: true });
+  fixture.documents.set("701", { documentId: "701", status: "In Progress", version: "1", rows: structuredClone(diagnoses) });
+  const saved = structuredClone([...fixture.documents]);
+  const browser = fixture.tab();
+
+  const result = await browser.smartCareFile(diagnosisFile(diagnoses));
+  assert.deepEqual(structuredClone(result), { status: "already_filed", clientId, documentId: "701" });
+  assert.ok(fixture.events.includes("validatedocument"));
+  assert.deepEqual(fixture.events.filter(operation => writeOperations.has(operation)), []);
+  assert.deepEqual([...fixture.documents], saved);
+  assert.equal(fixture.storage.size, 0);
+
+  fixture.readOnlyValidationError = "Unsigned validation failed.";
+  assert.equal((await browser.smartCareFile(diagnosisFile(diagnoses))).status, "filing_blocked");
+  assert.deepEqual([...fixture.documents], saved);
+  assert.equal(fixture.storage.size, 0);
+});
+
+test("a lost final save can satisfy matching input through independent read-only validation", async t => {
+  const fixture = trainingFixture(t, { savedEvidence: true });
+  fixture.afterResponse = operation => {
+    if (operation === "update") throw new TypeError("The final save response was lost.");
+  };
+  const browser = fixture.tab();
+  assert.equal((await browser.smartCareFile(diagnosisFile(diagnoses))).status, "recovery_required");
+  delete fixture.afterResponse;
+  const before = fixture.events.length;
+  const checkpoint = fixture.storage.get(checkpointKey);
+
+  assert.deepEqual(structuredClone(await browser.smartCareFile(diagnosisFile(diagnoses))), {
+    status: "already_filed", clientId, documentId: "701",
+  });
+  assert.equal((await browser.smartCareFile(diagnosisFile(corrected))).status, "recovery_required");
+  // After operator review, the same verifier can accept a matching clinician-corrected draft.
+  fixture.documents.get("701").rows.splice(1, 1);
+  assert.deepEqual(structuredClone(await browser.smartCareFile(diagnosisFile(corrected))), {
+    status: "already_filed", clientId, documentId: "701",
+  });
+  assert.equal(fixture.storage.get(checkpointKey), checkpoint);
+  assert.deepEqual(fixture.events.slice(before).filter(operation => writeOperations.has(operation)), []);
+});
+
+for (const outcome of ["success", "rejected update", "lost update receipt"]) {
+  test(`an in-place correction preserves the document ID after a ${outcome}`, async t => {
+    const fixture = trainingFixture(t, { pendingEvidence: true, savedEvidence: true });
+    const browser = fixture.tab();
+    assert.equal((await browser.smartCareFile(diagnosisFile(diagnoses))).status, "filed");
+    if (outcome === "rejected update") fixture.validationError = "The server rejected the correction.";
+    fixture.afterResponse = operation => {
+      if (operation !== "update") return;
+      delete fixture.validationError;
+      delete fixture.afterResponse;
+      if (outcome === "lost update receipt") throw new TypeError("The correction response was lost.");
+    };
+    let result = await browser.smartCareFile(diagnosisFile(corrected));
+    if (outcome === "lost update receipt") {
+      assert.equal(result.status, "recovery_required");
+      const start = fixture.events.length;
+      result = await browser.smartCareFile(diagnosisFile(corrected));
+      assert.ok(fixture.events.slice(start).includes("validatedocument"));
+      assert.deepEqual(fixture.events.slice(start).filter(operation => writeOperations.has(operation)), []);
+    }
+    const rejected = outcome === "rejected update";
+    assert.equal(result.status, rejected ? "filing_failed" : "filed", result.reason);
+    const stored = await browser.smartCareReadback({
+      clientId, documentId: "701", diagnoses: rejected ? diagnoses : corrected, allDates: true,
+    });
+    assert.equal(stored.status, "verified");
+    assert.deepEqual([...fixture.documents.keys()], [signed.documentId, "701"]);
+    assert.equal(fixture.pending.size, 0);
+    assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).amendment, undefined);
+  });
+}
+
+test("a clinician's edit after a rejected correction prevents automatic restoration", async t => {
+  const fixture = trainingFixture(t, { pendingEvidence: true, savedEvidence: true });
+  const browser = fixture.tab();
+  assert.equal((await browser.smartCareFile(diagnosisFile(diagnoses))).status, "filed");
+  fixture.validationError = "The server rejected the correction.";
+  fixture.afterResponse = operation => {
+    if (operation !== "update") return;
+    fixture.documents.get("701").rows[0].severity = "High";
+    fixture.documents.get("701").modified = "2026-12-17T00:01:00.000-05:00";
+    delete fixture.afterResponse;
+  };
+  const start = fixture.events.length;
+  const result = await browser.smartCareFile(diagnosisFile(corrected));
+  assert.equal(result.status, "recovery_required");
+  assert.match(result.reason, /changed after SmartCare acknowledged/);
+  assert.equal(fixture.events.slice(start).filter(operation => operation === "update").length, 1);
+  assert.equal(fixture.documents.get("701").rows[0].severity, "High");
+  assert.equal(JSON.parse(fixture.storage.get(checkpointKey)).amendment.phase, "rejected");
+});
 
 for (const [description, raw] of [
   ["broken JSON", "{"],

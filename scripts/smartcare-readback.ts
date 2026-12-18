@@ -110,6 +110,7 @@ async function readSmartCareDiagnosisEditor(
   }
   const metadata = smartCarePageResponse(page);
   const document = metadata.ObjectDocumentInformation;
+  if (metadata.ErrorInfo || metadata.ErrorHTML) throw new Error("SmartCare could not load the diagnosis editor.");
   if (String(document?.DocumentId) !== documentId) {
     throw new Error("The editor response did not identify the requested client and document.");
   }

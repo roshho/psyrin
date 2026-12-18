@@ -33,6 +33,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     pendingId?: string;
     documentId?: string;
     documentVersion?: string;
+    documentRevision?: string;
     restoring?: boolean;
     awaiting?: "autosave" | "save";
     autosaveToken?: string;
@@ -45,8 +46,10 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
   type Amendment = {
     rows: CheckpointRow[];
     revision: string;
+    beforeHash: string;
     token: string;
     pendingId?: string;
+    savedRevision?: string;
     phase: "staging" | "autosave" | "save" | "validated" | "rejected";
     restoring?: boolean;
   };
@@ -92,7 +95,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
   function isAttempt(value: unknown): value is Attempt {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const {
-      baseline, inputHash, diagnosisRows, pendingId, documentId, documentVersion,
+      baseline, inputHash, diagnosisRows, pendingId, documentId, documentVersion, documentRevision,
       restoring, awaiting, autosaveToken, saveRejected, validationPassed, finished, amendment,
     } = value as Record<string, unknown>;
     const documentNumber = /^[1-9]\d*$/;
@@ -101,6 +104,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
           (!Array.isArray(diagnosisRows) || !diagnosisRows.length || !diagnosisRows.every(isStringTriplet))) ||
         ![pendingId, documentId].every(id => id === undefined || (typeof id === "string" && documentNumber.test(id))) ||
         (documentVersion !== undefined && (typeof documentVersion !== "string" || !documentVersion)) ||
+        (documentRevision !== undefined && (typeof documentRevision !== "string" || !documentRevision)) ||
         (autosaveToken !== undefined && (typeof autosaveToken !== "string" || !filingToken.test(autosaveToken))) ||
         ![restoring, saveRejected, validationPassed, finished].every(flag => flag === undefined || typeof flag === "boolean")) {
       return false;
@@ -108,7 +112,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     if (awaiting !== undefined && awaiting !== "autosave" && awaiting !== "save") return false;
     if (awaiting && (documentId || restoring || saveRejected || Boolean(pendingId) !== (awaiting === "save"))) return false;
     if (saveRejected && (!pendingId || documentId)) return false;
-    if ((documentVersion || validationPassed !== undefined || finished) && !documentId) return false;
+    if ((documentVersion || documentRevision || validationPassed !== undefined || finished) && !documentId) return false;
     // Older builds also recorded restoration before discarding an identified pending item.
     if (restoring && !pendingId && !documentId) return false;
     if (finished && (!validationPassed || restoring)) return false;
@@ -121,11 +125,14 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
 
   function isAmendment(value: unknown): value is Amendment {
     if (!value || typeof value !== "object") return false;
-    const { rows, revision, token, pendingId, phase, restoring } = value as Record<string, unknown>;
+    const { rows, revision, beforeHash, token, pendingId, savedRevision, phase, restoring } = value as Record<string, unknown>;
     return Array.isArray(rows) && !!rows.length && rows.every(isStringTriplet) &&
       typeof revision === "string" && !!revision && typeof token === "string" && filingToken.test(token) &&
+      typeof beforeHash === "string" && /^[a-f0-9]{64}$/.test(beforeHash) &&
+      (savedRevision === undefined || (typeof savedRevision === "string" && !!savedRevision)) &&
       (restoring === undefined || typeof restoring === "boolean") &&
-      (phase === "staging" || phase === "autosave" ? pendingId === undefined :
+      (phase === "staging" ? pendingId === undefined : phase === "autosave" ?
+        pendingId === undefined || (typeof pendingId === "string" && /^[1-9]\d*$/.test(pendingId)) :
         (phase === "save" || phase === "validated" || phase === "rejected") &&
         typeof pendingId === "string" && /^[1-9]\d*$/.test(pendingId));
   }
@@ -196,14 +203,16 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     }
 
     async function stageRows(
-      xml: Element, rows: SmartCareDiagnosisInput[], catalog: Map<string, SmartCareCatalogMapping>, versionId = "-1",
+      xml: Element, rows: readonly SmartCareDiagnosisInput[], catalog: Map<string, SmartCareCatalogMapping>, versionId = "-1",
     ) {
       for (const stored of xml.querySelectorAll("DocumentDiagnosisCodes")) {
         if (stored.querySelector("RecordDeleted")?.textContent === "Y") continue;
         const rowId = stored.querySelector("DocumentDiagnosisCodeId")?.textContent ?? "";
         const idPattern = versionId === "-1" ? /^-[1-9]\d*$/ : /^[1-9]\d*$/;
         if (!idPattern.test(rowId) || stored.querySelector("DocumentVersionId")?.textContent !== versionId) {
-          throw new Error("A diagnosis row could not be attributed to the document being staged.");
+          throw new Error(versionId === "-1"
+            ? "The copied diagnosis could not be identified as a row in the new draft."
+            : "A diagnosis row could not be attributed to the document being staged.");
         }
         const removed = await post("BasePages/Detail.aspx", documentQuery, {
           action: "DeleteCustomGrid", UCName: "/ICD10Diagnosis/Documents/ICDTenDiagnosis.ascx", parentChildUcName: "CustomGrid",
@@ -290,6 +299,9 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       if (await hashRows(checkpointRows(read.diagnoses)) !== attempt.inputHash) {
         throw new Error("The filing-owned draft's ordered diagnosis rows differ from the recorded rows.");
       }
+      if (attempt.documentRevision && read.revision !== attempt.documentRevision) {
+        throw new Error("The filing-owned draft's stored revision or modification time changed.");
+      }
       return read;
     }
 
@@ -298,34 +310,47 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       await verifyOwnedDraft(attempt);
       if ((await getPending()).length) throw new Error("SmartCare has unresolved pending work.");
       // SmartCare can retain a clinician's edits under the same document version.
-      const { document: verified, documents } = await verifyOwnedDraft(attempt);
+      const { document: verified, documents, revision } = await verifyOwnedDraft(attempt);
       const active = documents.filter(row => row.status === "In Progress");
       if (active.length !== 1 || active[0].documentId !== verified.documentId || active[0].version !== verified.version) {
         const found = active.map(row => `${row.documentId} (version ${row.version})`).join(", ") || "none";
         throw new Error(`Expected one In Progress Diagnosis Document (${verified.documentId}, version ${verified.version}). Found ${found}.`);
       }
-      return verified;
+      return { ...verified, revision };
     }
 
-    async function validateExistingDraft(documentId: string, startingDocuments: SmartCareDocument[]) {
-      const before = await readOnChart(documentId);
-      if (before.status !== "read" || !before.revision || snapshot(before.documents) !== snapshot(startingDocuments) ||
-          await hashRows(checkpointRows(before.diagnoses)) !== inputHash) return false;
-
+    async function requestReadOnlyValidation(documentId: string) {
       const result = pageResponse(await post(documentPath, documentQuery, {
         action: "validatedocument", ajaxRequest: "true", historyId,
         requestParametersValues: `documentId=${documentId}^DocumentNavigationId=0^DocumentNavigationName=Diagnosis Document^noteType=0`,
       }));
-      if (result.Action !== "validatedocument" || String(result.ClientId) !== clientId || Number(result.ScreenId) !== 978 ||
-          String(result.HistoryId) !== historyId || result.RequestProcessed !== true || Number(result.UnsavedChangeId) !== 0 ||
-          result.ValidationInfoHTML !== "" || result.ErrorInfo !== "" || result.ErrorHTML !== "" ||
-          (result.WarningInfoHTML !== "" && result.WarningInfoHTML !== null)) return false;
+      return result.Action === "validatedocument" && String(result.ClientId) === clientId && Number(result.ScreenId) === 978 &&
+        String(result.HistoryId) === historyId && result.RequestProcessed === true && Number(result.UnsavedChangeId) === 0 &&
+        result.ValidationInfoHTML === "" && result.ErrorInfo === "" && result.ErrorHTML === "" &&
+        (result.WarningInfoHTML === "" || result.WarningInfoHTML === null);
+    }
 
+    async function validateExistingDraft(documentId: string, startingDocuments: SmartCareDocument[], expectedHash = inputHash) {
+      const before = await readOnChart(documentId);
+      if (before.status !== "read" || !before.revision || snapshot(before.documents) !== snapshot(startingDocuments) ||
+          await hashRows(checkpointRows(before.diagnoses)) !== expectedHash || !await requestReadOnlyValidation(documentId)) return false;
       if ((await getPending()).length) return false;
       const after = await readOnChart(documentId);
       return after.status === "read" && after.revision === before.revision &&
         snapshot(after.documents) === snapshot(startingDocuments) &&
-        await hashRows(checkpointRows(after.diagnoses)) === inputHash;
+        await hashRows(checkpointRows(after.diagnoses)) === expectedHash;
+    }
+
+    async function verifyExistingAfterLostSave(attempt: Attempt) {
+      const documents = await listDocuments();
+      const active = documents.filter(row => row.status === "In Progress");
+      if (active.length !== 1) return;
+      const [{ documentId }] = active;
+      if (snapshot(documents.filter(row => row.documentId !== documentId)) === attempt.baseline &&
+          !(await getPending()).length && await validateExistingDraft(documentId, documents)) {
+        // A verified existing result satisfies the input without transferring ownership of the draft.
+        return { status: "already_filed" as const, clientId, documentId };
+      }
     }
 
     type PendingItem = Awaited<ReturnType<typeof getPending>>[number];
@@ -348,6 +373,173 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     async function discardPending(item: PendingItem, token: string, expectedHash: string) {
       await verifyPending(item, token, expectedHash);
       await post(pendingPath, { FunctionName: "DeleteUnsavedChangesById" }, { UnsavedChangeId: item.id });
+    }
+
+    async function amendmentCatalog(rows: CheckpointRow[]) {
+      const prepared = await smartCarePrepare({ input: {
+        clientId, diagnoses: rows.map(([icd10, type, severity]) => ({ icd10, type, severity })),
+      } }, trace);
+      if (prepared.status !== "prepared") throw new Error("The original diagnosis mappings could not be verified for restoration.");
+      return prepared.mappings;
+    }
+
+    async function readAmendmentDraft(attempt: Attempt) {
+      const read = await readOnChart(attempt.documentId);
+      if (read.status !== "read" || !read.revision || read.document.version !== attempt.documentVersion ||
+          snapshot(read.documents.filter(row => row.documentId !== attempt.documentId)) !== attempt.baseline) {
+        throw new Error("The saved draft or the rest of the chart changed during correction.");
+      }
+      return read;
+    }
+
+    async function advanceAmendment(
+      attempt: Attempt, originalCatalog: Map<string, SmartCareCatalogMapping>,
+    ): Promise<SmartCareFilingResult> {
+      const documentId = attempt.documentId!;
+      let amendment = attempt.amendment!;
+      const rowsHash = await hashRows(amendment.rows);
+      const pending = await getPending();
+      const [item] = pending;
+      const otherDocuments = (await listDocuments()).filter(row => row.documentId !== documentId);
+      if (snapshot(otherDocuments) !== attempt.baseline) {
+        throw new Error("The rest of the chart changed during correction.");
+      }
+      if (pending.length && (pending.length !== 1 || item.documentId !== documentId || item.token !== amendment.token ||
+          (amendment.pendingId && amendment.pendingId !== item.id))) {
+        throw new Error("SmartCare has pending work that cannot be attributed to this correction.");
+      }
+      const record = (next: Amendment) => {
+        attempt = writeAttempt({ ...attempt, amendment: next });
+        amendment = next;
+      };
+      if (!item && amendment.phase === "staging") {
+        trace?.moveTo("stage");
+        // The editor read also opens the intended draft in SmartCare's server-side page history.
+        const { metadata, diagnoses: stored } = await readSmartCareDiagnosisEditor(context, clientId, documentId, { trace });
+        const xml = new DOMParser().parseFromString(metadata.PageDataSetXml, "application/xml").documentElement;
+        const versionId = xml.querySelector("DocumentVersions > DocumentVersionId")?.textContent ?? "";
+        const authorId = xml.querySelector("Documents > AuthorId")?.textContent ?? "";
+        const author = metadata.ObjectDocumentInformation?.Author;
+        if (smartCareDraftRevision(metadata.PageDataSetXml, documentId) !== amendment.revision ||
+            await hashRows(checkpointRows(stored)) !== amendment.beforeHash || !/^[1-9]\d*$/.test(versionId) ||
+            !/^[1-9]\d*$/.test(authorId) || typeof author !== "string" || !author || author.includes("^")) {
+          throw new Error("SmartCare's saved draft changed before staging the correction.");
+        }
+        const rows = amendment.rows.map(([icd10, type, severity]) => ({ icd10, type, severity }));
+        await stageRows(xml, rows, amendment.restoring ? originalCatalog : mappings, versionId);
+        record({ ...amendment, phase: "autosave" });
+        await autosaveDraft(xml, amendment.token, text => {
+          const receipt = JSON.parse(text);
+          const pendingId = String(receipt.UnsavedChangeId);
+          if (/^[1-9]\d*$/.test(pendingId)) record({ ...amendment, pendingId });
+          if (receipt.Error || receipt.DSXmlMergeError) throw new Error("SmartCare did not confirm the staged correction.");
+        });
+        return advanceAmendment(attempt, originalCatalog);
+      }
+      if (item && amendment.phase === "autosave") {
+        const { metadata, diagnoses: staged } = await readSmartCareDiagnosisEditor(
+          context, clientId, documentId, { pendingId: item.id, trace },
+        );
+        const xml = new DOMParser().parseFromString(metadata.PageDataSetXml, "application/xml");
+        const authorId = xml.querySelector("Documents > AuthorId")?.textContent ?? "";
+        const author = metadata.ObjectDocumentInformation?.Author;
+        if (item.screen !== "978" || item.client !== clientId || item.selectedClient !== clientId ||
+            metadata.UnsavedConcurrency !== "False" ||
+            metadata.ObjectDocumentInformation?.CurrentVersionStatusName !== "In Progress" ||
+            smartCareDraftRevision(metadata.PageDataSetXml, documentId) !== amendment.revision ||
+            await hashRows(checkpointRows(staged)) !== rowsHash || !/^[1-9]\d*$/.test(authorId) ||
+            typeof author !== "string" || !author || author.includes("^")) {
+          throw new Error("The pending correction no longer matches the recorded draft and ordered rows.");
+        }
+        trace?.moveTo("save");
+        record({ ...amendment, phase: "save", pendingId: item.id });
+        await saveDraft(documentId, item.id, authorId, author, text => {
+          const saved = pageResponse(text);
+          if (String(saved.ClientId) !== clientId || String(saved.ObjectDocumentInformation?.DocumentId) !== documentId ||
+              saved.ObjectDocumentInformation?.CurrentVersionStatusName !== "In Progress") return;
+          const reports = [saved.ValidationInfoHTML, saved.WarningInfoHTML, saved.ErrorInfo, saved.ErrorHTML];
+          const validated = reports.every(value => value === "");
+          const savedRevision = smartCareDraftRevision(saved.PageDataSetXml, documentId);
+          if (savedRevision && (validated || reports.some(value => typeof value === "string" && !!value))) {
+            record({ ...amendment, phase: validated ? "validated" : "rejected", savedRevision });
+          }
+        });
+        return advanceAmendment(attempt, originalCatalog);
+      }
+      if (item || amendment.phase === "autosave") {
+        throw new Error("The correction's pending work or save outcome could not be confirmed.");
+      }
+
+      trace?.moveTo("verify");
+      const read = await readAmendmentDraft(attempt);
+      const storedHash = await hashRows(checkpointRows(read.diagnoses));
+      if ((await getPending()).length) throw new Error("SmartCare has pending work after saving the correction.");
+      if (amendment.savedRevision && read.revision !== amendment.savedRevision) {
+        throw new Error("The saved draft changed after SmartCare acknowledged the correction.");
+      }
+      if (amendment.phase === "rejected" && !amendment.restoring) {
+        if (storedHash === attempt.inputHash) {
+          writeAttempt({ ...attempt, amendment: undefined, documentRevision: read.revision });
+          return { status: "filing_failed", clientId, reason: "SmartCare rejected the correction and preserved the original rows." };
+        }
+        if (storedHash !== rowsHash) throw new Error("The saved rows differ from the rejected correction. Review the draft.");
+        trace?.moveTo("recovery");
+        record({ rows: attempt.diagnosisRows!, revision: read.revision!, beforeHash: rowsHash,
+          token: crypto.randomUUID(), phase: "staging", restoring: true });
+        return advanceAmendment(attempt, originalCatalog);
+      }
+      if (storedHash !== rowsHash || (amendment.phase !== "validated" &&
+          !await validateExistingDraft(documentId, read.documents, rowsHash))) {
+        throw new Error("SmartCare did not confirm the saved and validated correction.");
+      }
+      const checked = await readAmendmentDraft(attempt);
+      if (checked.revision !== read.revision || await hashRows(checkpointRows(checked.diagnoses)) !== rowsHash) {
+        throw new Error("The saved draft changed during correction verification.");
+      }
+      const verified = writeAttempt({ ...attempt, amendment: undefined, inputHash: rowsHash, diagnosisRows: amendment.rows,
+        documentVersion: checked.document.version, documentRevision: checked.revision });
+      if (amendment.restoring) {
+        return { status: "filing_failed", clientId, reason: "SmartCare rejected the correction. The original rows were restored on the same draft." };
+      }
+      if (rowsHash !== inputHash) return correctVerifiedDraft(verified);
+      return { status: "filed", clientId, documentId };
+    }
+
+    async function correctVerifiedDraft(attempt: Attempt): Promise<SmartCareFilingResult> {
+      let verifiedRows: SmartCareStoredDiagnosis[] | undefined;
+      try {
+        if (!attempt.amendment) {
+          const read = await verifyOwnedDraft(attempt);
+          verifiedRows = read.diagnoses;
+          if ((await getPending()).length) throw new Error("SmartCare has unresolved pending work.");
+          if (!read.revision) {
+            throw new Error("SmartCare did not return the stored draft revision needed to verify a correction.");
+          }
+          const original = checkpointRows(read.diagnoses);
+          const originalCatalog = await amendmentCatalog(original);
+          await warnAboutCheckpoint(attempt, verifiedRows);
+          attempt = writeAttempt({ ...attempt, diagnosisRows: original, documentVersion: read.document.version, amendment: {
+            rows: diagnosisRows, revision: read.revision, beforeHash: attempt.inputHash,
+            token: crypto.randomUUID(), phase: "staging",
+          } });
+          return await advanceAmendment(attempt, originalCatalog);
+        }
+        const amendment = attempt.amendment;
+        if (await hashRows(attempt.diagnosisRows!) !== attempt.inputHash ||
+            (amendment.restoring && await hashRows(amendment.rows) !== attempt.inputHash)) {
+          throw new Error("The original rows in the correction checkpoint could not be verified.");
+        }
+        if (amendment.phase === "staging" && !amendment.restoring && await hashRows(amendment.rows) !== inputHash) {
+          attempt = writeAttempt({ ...attempt, amendment: { ...amendment, rows: diagnosisRows, token: crypto.randomUUID() } });
+        }
+        return await advanceAmendment(attempt, await amendmentCatalog(attempt.diagnosisRows!));
+      } catch (error) {
+        if (attempt.amendment) return recoveryResult(attempt, error);
+        if (error instanceof SmartCareContextError) throw error;
+        await warnAboutCheckpoint(attempt, verifiedRows);
+        return { status: "draft_conflict", clientId, documentIds: attempt.documentId ? [attempt.documentId] : [],
+          reason: error instanceof Error ? error.message : "The correction could not be confirmed." };
+      }
     }
 
     async function describeUnconfirmedWrite(attempt: Attempt) {
@@ -453,26 +645,16 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     }
     if (prior) {
       const inputChanged = prior.inputHash !== inputHash;
-      if (prior.finished && inputChanged) {
-        let reason = "Changing a verified filing requires direct HTTP proof of a saved in-place correction and restoration of the original draft.";
-        let verifiedRows: SmartCareStoredDiagnosis[] | undefined;
-        try {
-          verifiedRows = (await verifyOwnedDraft(prior)).diagnoses;
-          if ((await getPending()).length) reason = "SmartCare has unresolved pending work.";
-        } catch (error) {
-          if (error instanceof SmartCareContextError) throw error;
-          reason = error instanceof Error ? error.message : "The saved filing or Unsaved Changes could not be confirmed.";
-        }
-        await warnAboutCheckpoint(prior, verifiedRows);
-        return {
-          status: "draft_conflict", clientId, documentIds: prior.documentId ? [prior.documentId] : [], reason,
-        };
-      }
+      if (prior.amendment || (prior.finished && inputChanged)) return correctVerifiedDraft(prior);
       try {
         if (inputChanged) await warnAboutCheckpoint(prior);
+        if (prior.awaiting === "save") {
+          const existing = await verifyExistingAfterLostSave(prior);
+          if (existing) return existing;
+        }
         if (prior.validationPassed && prior.documentId && !prior.restoring && !inputChanged) {
           const verified = await verifyCompletedFiling(prior);
-          writeAttempt({ ...prior, documentVersion: verified.version, finished: true });
+          writeAttempt({ ...prior, documentVersion: verified.version, documentRevision: verified.revision, finished: true });
           return { status: "already_filed", clientId, documentId: prior.documentId };
         }
         await restore(prior, options?.confirmedDiscardedPendingId);
@@ -516,43 +698,10 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         throw new Error("SmartCare did not confirm the new draft and author for the selected chart.");
       }
 
-      for (const carried of original.querySelectorAll("DocumentDiagnosisCodes")) {
-        const rowId = carried.querySelector("DocumentDiagnosisCodeId")?.textContent ?? "";
-        if (!/^-[1-9]\d*$/.test(rowId) || carried.querySelector("DocumentVersionId")?.textContent !== "-1") {
-          throw new Error("The copied diagnosis could not be identified as a row in the new draft.");
-        }
-        const removed = await post("BasePages/Detail.aspx", documentQuery, {
-          action: "DeleteCustomGrid", UCName: "/ICD10Diagnosis/Documents/ICDTenDiagnosis.ascx", parentChildUcName: "CustomGrid",
-          PrimaryKey: "DocumentDiagnosisCodeId", PrimaryKeyValue: rowId, TabIndex: "0", dataGridID: "CustomGrid", historyId,
-          gridSourceFilter: "IsNull(RecordDeleted,'N')<>'Y'", FormSectionGroupId: "", DFACommonControlId: "",
-        });
-        if (pageResponse(removed).ErrorInfo) throw new Error("SmartCare rejected removal of a copied row from the new draft.");
-        carried.remove();
-      }
-
-      for (const [index, row] of diagnoses.entries()) {
-        const mapping = mappings.get(row.icd10);
-        if (!mapping) throw new Error(`The SmartCare mapping for ${row.icd10} was lost.`);
-        const inserted = await post("BasePages/Detail.aspx", documentQuery, {
-          action: "InsertCustomGrid", ajaxRequest: "true", UCName: "/ICD10Diagnosis/Documents/ICDTenDiagnosis.ascx",
-          parentChildUcName: "CustomGrid", xmlstring: diagnosisXml(row, mapping, index + 1),
-          PrimaryKey: "DocumentDiagnosisCodeId", PrimaryKeyValue: "", GridDivName: "InsertGrid", dataGridID: "undefined",
-          gridSourceFilter: "", TabIndex: "0", CurrentBannerTabIndex: bannerTab, historyId, gridSortOrder: "", FormSectionGroupId: "",
-        });
-        if (pageResponse(inserted).ErrorInfo || !inserted.includes(row.icd10)) {
-          throw new Error(`SmartCare did not confirm the staged diagnosis ${row.icd10}.`);
-        }
-      }
-
-      const tables = Object.fromEntries([...original.children].map(table => [table.localName,
-        Object.fromEntries([...table.children].map(field => [field.localName, field.textContent]))]));
+      await stageRows(original, diagnoses, mappings);
       const autosaveToken = crypto.randomUUID();
       attempt = writeAttempt({ ...attempt, awaiting: "autosave", autosaveToken });
-      await post(pendingPath, { scId: "978", FunctionName: "Autosave", KeyFieldValue: "0" }, {
-        UnsavedChangesXML: JSON.stringify({ DataSetDocumentMaster: { ...tables, ...namespaces() } }),
-        UnsavedChangeId: "0", TableList: "DocumentDiagnosis,DocumentDiagnosisFactors", callBackFunctionName: "",
-        CustomScreenFilters: `${filingReference}=${autosaveToken}`, ParentChildXML: "null", CurrentTabId: bannerTab, xml2jsonSuccess: "Y",
-      }, text => {
+      await autosaveDraft(original, autosaveToken, text => {
         const staged = JSON.parse(text);
         if (/^[1-9]\d*$/.test(String(staged.UnsavedChangeId))) {
           attempt = writeAttempt({ ...attempt, pendingId: String(staged.UnsavedChangeId), awaiting: undefined });
@@ -563,21 +712,12 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       if (pending.length !== 1 || !matchesPendingIdentity(pending[0], attempt)) {
         throw new Error("The staged draft could not be confirmed in the pending list.");
       }
+      if (pending[0].token) await verifyPending(pending[0], autosaveToken, inputHash);
 
-      // Validate uses update for server checks. SmartCare uses a separate action to sign or complete a document.
       trace?.moveTo("save");
       attempt = writeAttempt({ ...attempt, awaiting: "save" });
       let reports: unknown[] = [];
-      await post(documentPath, documentQuery, {
-        action: "update", ajaxRequest: "true", '"': "", TabIndex: "0", historyId,
-        xmlString: JSON.stringify({ DataSetDocumentMaster: namespaces() }), BrowserWindowTimeStamp: timestamp ?? "",
-        xml2jsonSuccess: "Y", DFATabIndex: "undefined",
-        requestParametersValues: [
-          `UnsavedChangeId=${attempt.pendingId}`, "documentId=0", "DocumentNavigationId=0", "DocumentNavigationName=Diagnosis Document",
-          "IsRecordExistForProxy=0", `newAuhorId=${authorId}`, `newauthorname=${author}`, "associatedNoteScreenId=0",
-          "KeyScreenTabName=", "checkForWarnings=1", "ActionSignOrComplete=true",
-        ].join("^"),
-      }, text => {
+      await saveDraft("0", pending[0].id, authorId, author, text => {
         const saved = pageResponse(text);
         const documentId = String(saved.ObjectDocumentInformation?.DocumentId ?? "");
         reports = [saved.ValidationInfoHTML, saved.WarningInfoHTML, saved.ErrorInfo, saved.ErrorHTML];
@@ -585,7 +725,8 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
         if (/^[1-9]\d*$/.test(documentId) && !existing.some(row => row.documentId === documentId)) {
           const validationPassed = saved.ObjectDocumentInformation?.CurrentVersionStatusName === "In Progress" &&
             reports.every(value => value === "");
-          attempt = writeAttempt({ ...attempt, documentId, validationPassed, awaiting: undefined });
+          attempt = writeAttempt({ ...attempt, documentId, validationPassed, awaiting: undefined,
+            documentRevision: smartCareDraftRevision(saved.PageDataSetXml, documentId) });
         } else if (documentId === "0" &&
             [saved.ValidationInfoHTML, saved.ErrorInfo, saved.ErrorHTML].some(value => typeof value === "string" && value.length > 0)) {
           attempt = writeAttempt({ ...attempt, saveRejected: true, awaiting: undefined });
@@ -601,7 +742,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
           "SmartCare did not establish successful unsigned validation.");
       }
       const verified = await verifyCompletedFiling(attempt);
-      writeAttempt({ ...attempt, documentVersion: verified.version, finished: true });
+      writeAttempt({ ...attempt, documentVersion: verified.version, documentRevision: verified.revision, finished: true });
       return { status: "filed", clientId, documentId: attempt.documentId };
     } catch (error) {
       if (error instanceof SmartCareContextError || error instanceof CheckpointWriteError || attempt.validationPassed) {
@@ -778,7 +919,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
     return { _xmlns: documentNamespace, "_xmlns:xsi": schemaInstance };
   }
 
-  function diagnosisXml(row: SmartCareDiagnosisInput, mapping: SmartCareCatalogMapping, order: number) {
+  function diagnosisXml(row: SmartCareDiagnosisInput, mapping: SmartCareCatalogMapping, order: number, versionId: string) {
     const xml = document.implementation.createDocument(null, "MainDataSet");
     xml.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:xsi", schemaInstance);
     const diagnosis = xml.createElement("DocumentDiagnosisCodes");
@@ -788,7 +929,7 @@ declare var smartCareFileDiagnosisDraft: typeof import("./smartcare-api.mjs").fi
       RuleOut: "N", RuleOutText: null, DiagnosisType: smartCareDiagnosisTypes.get(row.type), Specifier: null,
       Severity: smartCareDiagnosisSeverities.get(row.severity ?? ""), Source: null, Remission: null, DiagnosisOrder: order, Billable: mapping.Billable,
       Comments: null, PushToClientClinicalProblem: "N", ProgramId: -1, SUD: "N", DocumentDiagnosisCodeId: null,
-      DocumentVersionId: -1, DiagnosisTypeText: row.type, SeverityText: row.severity || null, RemissionText: null, ProgramIdText: " ",
+      DocumentVersionId: versionId, DiagnosisTypeText: row.type, SeverityText: row.severity || null, RemissionText: null, ProgramIdText: " ",
     };
     for (const [name, value] of Object.entries(fields)) {
       const element = xml.createElement(name);
