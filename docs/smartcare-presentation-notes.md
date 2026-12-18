@@ -10,11 +10,17 @@ The live assignment demo runs the earlier filing runner in the training sandbox.
 
 ## Live SmartCare sandbox demo
 
-The recording shows the reset on scratch chart `14815`. It removes the previous demo draft `346640`, files new draft `346641` as **In Progress**, and reruns the same input to show **Already filed** with the same ID. [Play the 44-second live recording](images/smartcare/live-filing-demo.mp4)
+The queue recording begins with a live Chrome capture from scratch chart `14815`. The queue shows **Already filed** for `346641` and **In Progress** as its last observed state. The read-only check matched both ordered rows, version `1`, the Diagnosis Documents list, and the Unsaved Changes list before and after. [Play the filing queue recording](images/smartcare/filing-queue-demo.mp4)
+
+The earlier live recording shows the reset on that chart. It removes the previous demo draft `346640`, files new draft `346641` as **In Progress**, and reruns the same input to show **Already filed** with the same ID. [Play the 44-second live filing](images/smartcare/live-filing-demo.mp4)
 
 ![SmartCare displays the two rows on unsigned draft 346641 while the filing panel confirms the same ID on rerun](images/smartcare/live-filing-verified.png)
 
-To present live, run `npm run demo`, sign in, and open scratch chart `14815`. Reset the previous demo draft, select **Use sample JSON**, confirm the chart review, and click **File unsigned draft**. [Live demo reset steps](../README.md#reset-the-scratch-demo-for-a-fresh-filing)
+To present the live readback, run `npm run demo` with the dedicated launcher profile and open scratch chart `14815`. Select **Use sample JSON**, confirm chart review, and submit the existing draft’s input. Point out the separate filing result, document ID, and document state. [Live launcher steps](../README.md#run-the-live-sandbox-demo)
+
+## Filing queue in the correction simulator
+
+Use the simulated chapter of the queue recording to show filing, same-ID **Retry**, and a checked correction on document `91001`. The simulator then changes the saved rows at the same version. A second amendment reports **Conflict with filed JSON** and the clinician’s rows remain visible in **Review simulated Documents**. Open **Filing history** to compare the original, verified correction, and blocked amendment. End with **Clear** and **Show archived requests**. [Play the queue recording](images/smartcare/filing-queue-demo.mp4) · [Run the correction simulator](../README.md#run-the-local-simulation)
 
 ## Filing panel and TypeScript API
 

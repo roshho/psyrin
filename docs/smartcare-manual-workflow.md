@@ -49,13 +49,19 @@ SmartCare permitted two **In Progress** Diagnosis Documents on `14815`. Both row
 
 The [live demo launcher](../README.md#run-the-live-sandbox-demo) opens the diagnosis filing panel in a signed-in training chart. The [local simulation](../README.md#run-the-local-simulation) offers the same presentation controls using a temporary simulated chart.
 
-1. Click **Use sample JSON** to select the demo diagnoses for the open chart. The scratch chart uses a distinct two-row sample and the assignment charts use their handout inputs.
-2. Confirm the chart and check **I checked this chart and reviewed any Flag Alert**. Click **File unsigned draft** and keep the tab open while the panel shows progress.
-3. The panel reports **Filed** after verifying the document is **In Progress** with the intended diagnosis rows. Submit the same sample again to see **Already filed** with the same document ID.
+1. Click **Use sample JSON** or upload a diagnosis file to add it to the **Filing queue**. Select the request and review its client ID and ordered diagnoses. The scratch chart uses a two-row sample and the assignment charts use their handout inputs.
+2. Check **I checked this chart and reviewed any Flag Alert**. Click **File unsigned draft** and keep the tab open while the panel shows progress.
+3. The panel reports **Filed** after verifying the draft and shows its document ID and last observed state, **In Progress**. Confirm chart review again and click **Retry** on the same queue entry to check for **Already filed** with the same ID.
 
-The [44-second live recording](images/smartcare/live-filing-demo.mp4) shows the reset, unsigned filing, and repeat submission on scratch client `14815`. The screenshot below shows the panel on a simulated chart.
+The queue recording opens with the live Chrome result from training client `14815`. The queue reported **Already filed** for existing draft `346641`. Independent before-and-after reads matched the **In Progress** state, version `1`, both diagnosis rows, the Diagnosis Documents list, and the Unsaved Changes list. The live check used only read requests. The earlier live recording shows how `346641` was filed and reread. [Watch the filing queue walkthrough](images/smartcare/filing-queue-demo.mp4) · [Watch the earlier live filing](images/smartcare/live-filing-demo.mp4)
 
-![Script-provided filing panel showing the selected JSON file, chart-review checkbox, File unsigned draft button, and verified result on a simulated chart](images/smartcare/filing-panel.png)
+### Review a correction or conflict in the filing queue
+
+1. On a verified queue entry, choose **Refile corrected JSON**. Review the new ordered rows and the target document ID. Confirm chart review and click **Confirm refile**. A successful refile updates the same **In Progress** document and adds the amendment to **Filing history**.
+2. When the panel reports **Conflict with filed JSON**, compare the current document and any **Unsaved Changes** with the last verified input. **Filing history** shows that input and the blocked amendment with their separate outcomes.
+3. Click **Clear** when you finish reviewing the entry. Select **Show archived requests** to reopen its history. Clear acts on the local queue and preserves the SmartCare document and filing checkpoint.
+
+The simulated Chrome chapter shows all three inputs on document `91001`. A checked refile succeeds on the original unsigned draft. A later simulated clinician edit changes the saved rows under the same version. A second amendment stops with **Conflict with filed JSON**, and **Review simulated Documents** still shows the clinician’s rows. The recording ends by reopening the archived request. [Watch the correction and archive sequence](images/smartcare/filing-queue-demo.mp4)
 
 ## 4. Check whether someone changed a filed draft
 
